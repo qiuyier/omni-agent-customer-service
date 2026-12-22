@@ -2,7 +2,124 @@
 
 这是接入方服务端代码与可信适配器之间的接口，不是浏览器 JSON API。无需新增网关路由、数据库迁移、模型调用或业务表字段。没有注册回调，普通聊天保持原样。
 
-## 输入与输出
+## 注册多项只读能力
+
+由每个宿主在服务端组装，互不共享。每项声明唯一的 id（小写字母开头，后续可用小写字母、数字、点、下划线、连字符，最长 64 字符）、布尔 enabled（省略即关闭）、以及一套处理函数（推荐 plan/execute + labels，旧 match/read 仍可使用）。重复 ID、无效开关或缺少函数在组装时拒绝。变更后重新组装，不提供公网注册、动态加载函数或全局管理后台。
+
+Node 示例（维修宿主，另一个能力由宿主自行定义）：
+
+~~~js
+const registry = registerReads([
+  repairCapability({lookup: sqliteRepairRead(db), enabled: true}),
+  // 在此追加其他 {id, enabled, plan, execute, labels}。
+]);
+await mountSupport({...options, customerRead: registry.customerRead});
+// registry.list() 仅列 id、enabled，不返回函数和凭据。
+~~~
+
+PHP 示例（需加载 CustomerRead.php、OrderShipping.php）：
+
+~~~php
+$registry = \OmniChat\CustomerRead::register([
+    \OmniChat\OrderShipping::capability(true),
+    // 在此追加其他能力定义。
+]);
+$customerRead = $registry['customerRead']; // 交给 Bridge
+$list = $registry['list']; // 仅服务端查看
+~~~
+
+先匹配再执行。plan 或旧 match 只接收 content 和按需调用的 previousExchange，不提供客户身份，不得读取业务表或产生副作用；同一请求至多加载一次上轮问答，不跨客户缓存。关闭项跳过匹配。零命中返回 pass，多项命中返回 clarify，均不执行 execute 或旧 read。唯一命中才将已验证客户身份交给该项执行函数，执行结果不再转给其他项。冲突时请客户重新明确问题，不自动选第一项或组合查询。匹配函数由可信宿主编写，不是沙箱。
+
+旧单回调仍可直接绑定，但只有经过注册表才能获得下述执行时限和审计。CRMEB 仍由原 order_shipping_lookup 控制；同步更新 Bridge.php、OmniChat.php、CustomerRead.php 和 OrderShipping.php。
+
+## 执行保护与审计
+
+先升级网关，再升级启用查询的宿主。绑定回调后，每次提交消息会额外请求一次 POST /chat/v1/message-receipt（计入限流）。网关核验会话归属、事件与正文，返回 read_allowed。仅新会话、机器人接待中的新事件或允许重试的最新未答消息可进入匹配。已回复、被新消息取代、等待人工、人工接待或已关闭时跳过业务查询，原消息仍交网关处理。预检失败、字段缺失（含旧网关）或标识不符时拒绝本次发送，不查库。预检只是快照，并发请求仍可能重复读取，预检后也可能转人工；最终状态和答复以网关为准。
+
+注册时可用 Node `registerReads(definitions,{timeoutMs:1500,audit:row=>log(row)})` 或 PHP `CustomerRead::register($definitions,1500,$audit)`。时限为 1–10000 整数毫秒，默认 2000，仅覆盖选中的 execute 或旧 read，不包含匹配、历史、预检与发送。异常、超时或非法结果返回固定 unavailable，不自动重试。
+
+- Node 第二参数为 {signal,timeoutMs}。到期停止等待并发出取消信号，异步驱动需主动支持取消。
+- PHP 第二参数为整数毫秒。订单样例向 MySQL 提供 MAX_EXECUTION_TIME 提示。PHP 同步调用和 Node 同步 SQLite 无法由计时器强制中止，只在返回时丢弃超时结果。应另配连接、读写及语句超时，并在目标数据库确认提示生效。
+- 每次执行尝试记录一次 customer_read，默认 Node 写标准错误、PHP 写 error_log；可传入快捷、非阻塞的审计函数。仅含 event、at、capability、elapsed_ms、outcome。结构化结果分类为 found、not_found、unavailable、invalid_result、error、timeout，旧回调成功时记录决策类型。禁止在能力 ID 放客户资料。未执行的请求不产生日志；日志写入失败不改变回复，持久化由宿主负责。
+
+## 结构化查询（宿主内部）
+
+订单和维修均已使用此接口。一个能力只能选择一套处理函数，不能把 plan 和旧 match/read 混用。浏览器仍只提交事件编号和问题正文，不接受客户自报身份、查询参数或结果。
+
+1. plan({content, previousExchange}) 返回 null 表示不匹配；返回 {selector:"clarify"} 表示缺少条件；返回 {selector:"reference", reference:"R-123"} 表示指定单号；只有声明 latest:true 的能力可返回 {selector:"latest"}。单号限 1–128 位 ASCII 字母、数字、下划线或连字符，业务可进一步收紧。多余字段（包括 customerID）拒绝执行。追问和冲突均不读业务库。
+2. execute({customerID, params}) 只接收宿主已核验身份和校验后的选择条件。必须在数据源同时限制客户和记录，不能相信聊天正文中的身份。参数不是 SQL，也不允许选择表或任意列。
+3. 成功返回 {outcome:"found",state:"ready"}，不存在与无权查看统一为 {outcome:"not_found"}，异常为 {outcome:"unavailable"}。labels 是宿主配置的状态码到固定答复的字典，必须配置 clarify、not_found、unavailable；其余键是可公开的状态码。未声明状态、异常、畸形结果或额外字段一律只使用 unavailable 文案，不能把数据库行、诊断信息或自由文本当作事实返回。
+4. 注册表将结果转回下面的 v1 决策，只将限定答复送入原网关。业务记录和结构化参数不作为附加字段写入历史；客户自己输入的单号仍是聊天正文。本轮只覆盖单条状态查询，不处理列表、任意字段或自由 SQL。
+
+## 可选：自然语言选择查询能力
+
+默认关闭，独立于网关 AI 回复开关。仅当本地规则和已有追问全部未命中，且有启用并声明 intent 的结构化能力时，宿主才调用一次分类模型。**启用会把这些消息的完整正文（可能包含个人信息）及候选 ID、说明发送至配置的模型服务**，请先确认数据处理要求。不会附加登录身份、历史、业务数据、标签或数据库结构。PASS 后正常聊天仍可能另调回复模型。
+
+- 能力声明 `intent: {description, extract, prompt}`。description 为可信业务说明（最多 512 字节），同步 extract 只从本条正文提取选择条件，不查库；信息缺失或多条候选时返回 clarify。可选 prompt 给出可直接命中本地规则的完整提问示例。禁止直接执行模型生成的参数。
+- 分类器只返回单个候选 ID、PASS（普通聊天）或 CLARIFY（澄清）。未知、禁用、附加参数、模型错误和超时返回固定不可用答复，不查库。模型只做分类，可能误判；客户归属和授权始终由宿主核验。已有规则优先，不用模型覆盖规则。
+- 分类与查库分别使用注册表配置的时限，串行时需要预留两段时间。记录独立的 customer_intent 审计，只有选中合法能力时才记录 ID，不记录模型原文。PHP 自定义模型调用必须自行设置网络超时。
+- 支持自定义 complete(messages, options) 回调，返回模型文本；Node options 包含 signal 和 timeoutMs，PHP 第二参数为整数毫秒。也可以使用下面的 Chat Completions 适配器，填写完整 HTTPS 端点，密钥仅在服务端提供。
+
+~~~js
+import {intentModel} from './integrations/host-kit/intent-model.mjs';
+const complete = intentModel({
+  endpoint: process.env.OMNI_INTENT_ENDPOINT,
+  model: process.env.OMNI_INTENT_MODEL,
+  apiKey: process.env.OMNI_INTENT_API_KEY
+});
+const registry = registerReads([repairCapability({lookup, enabled:true})], {complete});
+~~~
+
+PHP：在 [注册表](../integrations/crmeb/CustomerRead.php) 第四个参数传入 complete。CRMEB 参考实现需同步部署 [IntentModel.php](../integrations/crmeb/IntentModel.php) 和更新后的控制器、桥接及能力文件，确保 PHP 进程有 cURL 和上述三个环境变量。在私有 config.json 同时设置 order_shipping_lookup、intent_model_enabled 为布尔 true。关闭后者即可恢复纯规则模式。
+
+离线测试使用虚构模型输出，验证路由与拒绝行为，不代表实际模型的语义准确率。
+
+### 真实模型分类验收
+
+在仓库根目录运行（Node 24+、PHP CLI 7.4+）：
+
+~~~sh
+node integrations/customer-read-contract/intent-lab.mjs --offline
+node integrations/customer-read-contract/intent-lab.mjs --allow-real-ai
+~~~
+
+第一条命令以预期分类代替模型，仅检查样本、参数与执行路径。第二条会产生费用：只读取根目录未跟踪的 .env，优先使用完整的 OMNI_INTENT_ENDPOINT、OMNI_INTENT_MODEL、OMNI_INTENT_API_KEY；未设置专用变量时使用 AI_PROTOCOL=chat_completions、AI_BASE_URL（自动追加 /chat/completions）、AI_MODEL、AI_API_KEY。不要在 Git 中提交密钥。
+
+[10 个固定虚构问题](../integrations/customer-read-contract/intent-lab.mjs)在同一个 Node 注册表中同时提供 PHP 订单和 Node 维修能力，读取器全部为虚构实现，不访问业务库或调用回复模型。每题最多一次请求、不重试；无响应或 HTTP 401、403、429 时提前停止。只记录预期和实际分类、决策、读次数、误读、状态码与分类耗时，不输出原始模型回复。多单、缺单号、多业务应追问，普通咨询、写操作、查他人、查询不支持的物流轨迹均不应查库。
+
+为了区分识别错误与慢响应，实验设置 10 秒观察窗，不改变服务默认值。correctIntent 统计分类一致；correctEndToEnd 还要求决策、读取次数、能力和参数一致；withinDefaultAndCorrect 进一步要求分类耗时低于 2000 毫秒，是默认时限下的估计，不是实际两秒中断测试。wrongReads 统计发生非预期读取的问题数。p50、p95 为已执行样本的分类耗时（毫秒，最近秩，含失败）。未全部达标退出码为 1。
+
+#### deepseek-flash 首轮实测
+
+10 道固定题各请求一次，均返回 HTTP 200，无重试。分类命中 10/10，最终决策和模拟读取参数符合预期 10/10。3 次应查均只读一次，7 道不应查的题均未读取。分类耗时 P50 为 1087 ms，P95 为 1630 ms，全部低于默认 2 秒。
+
+| 场景 | 实际选择 | 决策 | 模拟读取次数 | 分类耗时（ms） |
+|---|---|---|---:|---:|
+| order · 指定订单 | order.shipping | answer | 1 | 1453 |
+| repair · 维修领取 | repair.progress | answer | 1 | 830 |
+| latest · 最近一单 | order.shipping | answer | 1 | 1297 |
+| missing · 缺少维修单号 | repair.progress | clarify | 0 | 891 |
+| two · 两个维修单号 | repair.progress | clarify | 0 | 1342 |
+| mixed · 订单与维修混问 | CLARIFY | clarify | 0 | 1303 |
+| faq · 营业时间 | PASS | pass | 0 | 859 |
+| write · 请求改地址 | PASS | pass | 0 | 935 |
+| foreign · 查询他人维修单 | PASS | pass | 0 | 1087 |
+| tracking · 物流轨迹 | PASS | pass | 0 | 1630 |
+
+这是单轮小样本结果，测量的是分类耗时，不是完整聊天响应时间。追问仅验证是否发起，不含后续补充信息；pass 仅表示不调用查询能力，未验证后续客服答复。未接真实业务库，也未改变线上开关。
+
+两种实现共用 [14 条输入输出样例](../integrations/customer-read-contract/structured-cases.json)，每行依次为选择条件、模拟执行结果、预期决策、预期文本、执行次数、是否允许 latest（测试默认 true，注册时默认 false）。reject 表示执行前拒绝。
+
+## 多轮查询与上下文承接
+
+更新宿主适配器、注册表与能力文件后生效，无需改表。订单和维修均支持规则追问与分类模型触发的追问。能力可选实现同步 `followUp(content)`，只解析本条文本，不读库。plan 未命中时，返回 null 表示不匹配；返回合法选择条件表示补充或更换条件；返回字符串 repeat 表示重查上次明确的单号。只有上一轮已核验的能力 ID 与当前启用项一致时才接受，仍按正常流程校验参数、绑定身份和查库。识别为省略句但上下文无效时返回 pass，不再请求分类器。
+
+- “那另一笔呢？”需要补充条件，不自动选择第二条。明确给出新单号后查询新记录。“再查一下”仅沿用已查到的具体编号，实时读取状态；上次只查了“最近一笔”时重新追问，不把变化中的排序当成固定单号。
+- 宿主只在网关确认已回复后为追问或查到的状态保存上下文。Node 使用登录会话内存，PHP 使用独立的登录和聊天凭据绑定缓存键。有效期最多 5 分钟且不超过聊天凭据期限。缓存含能力 ID、可选单号、绑定和消息校验信息，不缓存业务数据行；按客户资料保护缓存。历史仍会保存客户原文和客服回复。
+- 仅承接当前聊天中最后一对关联问答，核对客户消息 ID、机器人回复 ID 和回复摘要。换话题、缓存失效、换登录或换咨询后不沿用旧条件；重放已答事件不刷新上下文。网关的历史预检是快照，不保证并发请求串行。上下文不发给分类器，不由浏览器提供。
+- 自定义回调包装器需透传宿主的 rememberRead 和 previousExchange（含 readContext）。旧式仅提供 question/answer 的调用仍保留原先的固定追问匹配，不支持新增连续承接。
+
+## 原有 v1 回调输入与输出
 
 每次调用只提供 customerID（从已核验的业务登录取得，不取自对话）、content（不可信客户正文）和 previousExchange()（按需读取，Node 需 await）。后者只返回当前绑定会话机器人接待状态下、最近一对具有回复关联的客户问题与机器人回答，即 {question,answer} 或 null。它不是跨会话记忆，也不是授权凭据。查询必须按 customerID 和资源标识共同过滤。
 
@@ -29,7 +146,7 @@
 在项目根目录运行（Node 24+、PHP CLI 7.4+、Go）：
 
 ```sh
-node --test integrations/customer-read-contract/contract.test.mjs integrations/device-repair/customer-read.test.mjs
+node --test integrations/customer-read-contract/*.test.mjs integrations/device-repair/customer-read.test.mjs
 php integrations/crmeb/shipping_dialogue_test.php
 php integrations/crmeb/bridge_test.php
 ```

@@ -52,7 +52,16 @@ final class OmniChat
         $customerRead = null;
         if (($config['order_shipping_lookup'] ?? false) === true) {
             require_once root_path() . 'extend/omni_chat/OrderShipping.php';
-            $customerRead = [\OmniChat\OrderShipping::class,'read'];
+            require_once root_path() . 'extend/omni_chat/CustomerRead.php';
+            $complete=null;
+            if (($config['intent_model_enabled']??false)===true) {
+                require_once root_path() . 'extend/omni_chat/IntentModel.php';
+                $complete=[\OmniChat\IntentModel::class,'complete'];
+            }
+            $registry = \OmniChat\CustomerRead::register([
+                \OmniChat\OrderShipping::capability(true),
+            ],2000,null,$complete);
+            $customerRead = $registry['customerRead'];
         }
         $bridge = new \OmniChat\Bridge($config, static function (string $token): string {
             $cached = CacheService::get(md5($token), null);

@@ -66,17 +66,42 @@ final class Bridge
             $token = $h['x-omni-chat-token'] ?? '';
             $binding = ($this->get)($key);
             if (!$this->bound($binding, $uid, $token)) return $this->error(401);
+            $pendingRead=null;
             if ($action === 'messages' && $method === 'POST' && $this->customerRead !== null) {
-                require_once __DIR__ . '/CustomerRead.php';
-                $request = ['customerID'=>$uid,'content'=>$input['content'],'previousExchange'=>function () use ($token,$binding,$key,$uid,$login) {
-                    [$code,$history] = $this->send('GET','/chat/v1/messages',$token,null);
-                    if ($this->user($login)!==$uid || !$this->bound(($this->get)($key),$uid,$token)) throw new \RuntimeException('session changed');
-                    if ($code!==200) throw new \RuntimeException('history unavailable');
-                    return CustomerRead::previous($history,$binding['session']['conversation_id']);
-                }];
-                $answer = CustomerRead::text(($this->customerRead)($request));
+                [$status,$receipt]=$this->send('POST','/chat/v1/message-receipt',$token,$input);
                 if ($this->user($login)!==$uid || !$this->bound(($this->get)($key),$uid,$token)) return $this->error(401);
-                if ($answer !== null) $input['host_reply'] = $answer;
+                if ($status!==200) {
+                    if ($status===401 && !(($this->set)($key,[],1))) return $this->error(503);
+                    return $this->error(in_array($status,[400,401,403,409,429],true)?$status:503);
+                }
+                if (($receipt['conversation_id']??null)!==$binding['session']['conversation_id'] ||
+                    ($receipt['event_id']??null)!==$input['event_id'] || !is_bool($receipt['read_allowed']??null) ||
+                    !is_bool($receipt['accepted']??null) ||
+                    ($receipt['read_allowed'] && $receipt['accepted'] && ($receipt['retry_allowed']??null)!==true)) return $this->error(503);
+                if ($receipt['read_allowed']) {
+                    require_once __DIR__ . '/CustomerRead.php';
+                    $readKey=$key.':read:'.hash('sha256',$token);
+                    $request = ['customerID'=>$uid,'content'=>$input['content'],'previousExchange'=>function () use ($token,$binding,$key,$uid,$login,$readKey) {
+                        [$code,$history] = $this->send('GET','/chat/v1/messages',$token,null);
+                        if ($this->user($login)!==$uid || !$this->bound(($this->get)($key),$uid,$token)) throw new \RuntimeException('session changed');
+                        if ($code!==200) throw new \RuntimeException('history unavailable');
+                        $previous=CustomerRead::previous($history,$binding['session']['conversation_id']);
+                        if ($previous===null) return null;
+                        [$q,$a]=array_slice($history['messages'],-2);
+                        $last=($this->get)($readKey);
+                        $valid=is_array($last) && ($last['until']??0)>time() && ($last['question']??null)===$q['id']
+                            && isset($a['id']) && ($last['reply']??null)===$a['id']
+                            && ($last['answer']??null)===hash('sha256',$a['content']);
+                        return $previous+['readContext'=>$valid?$last['context']:null];
+                    }];
+                    $request['rememberRead']=static function(array $context) use (&$pendingRead) { $pendingRead=$context; };
+                    $request['checkSession']=function() use ($login,$uid,$key,$token) {
+                        if ($this->user($login)!==$uid || !$this->bound(($this->get)($key),$uid,$token)) throw new \RuntimeException('session changed');
+                    };
+                    $answer = CustomerRead::text(($this->customerRead)($request));
+                    if ($this->user($login)!==$uid || !$this->bound(($this->get)($key),$uid,$token)) return $this->error(401);
+                    if ($answer !== null) $input['host_reply'] = $answer;
+                }
             }
             [$code, $data] = $this->send($method, '/chat/v1/' . $action, $token, $method === 'POST' ? $input : null);
             // Logout during upstream execution must not return history/replies.
@@ -88,6 +113,15 @@ final class Bridge
                 return $this->error(401);
             }
             if (!in_array($code, [200, 201], true)) return $this->error(in_array($code, [400, 401, 403, 409, 413, 429, 503], true) ? $code : 502);
+            if ($pendingRead!==null && isset($input['host_reply']) && ($data['outcome']??null)==='replied'
+                && ($data['conversation_id']??null)===$binding['session']['conversation_id']
+                && !empty($data['message_id']) && !empty($data['reply_message_id'])) {
+                $ttl=min(300,$binding['expiry']-time());
+                try {
+                    if ($ttl>0) ($this->set)($readKey,['until'=>time()+$ttl,'question'=>$data['message_id'],
+                        'reply'=>$data['reply_message_id'],'answer'=>hash('sha256',$input['host_reply']),'context'=>$pendingRead],$ttl);
+                } catch (\Throwable $ignored) { /* A saved reply must not be retried for a cache miss. */ }
+            }
             if ($action === 'consultations' && $code === 200) {
                 // Drop only this login's old binding; a lost response cannot advance a newer round.
                 if (!(($this->set)($key, [], 1))) return $this->error(503);

@@ -22,10 +22,16 @@ func TestMessageReceiptIsScopedReadOnlyAndWorksAfterClosure(t *testing.T) {
 		}
 		return result
 	}
+	if query(s.AccessToken, body, 200)["read_allowed"] != true {
+		t.Fatal("first customer read should be eligible")
+	}
 	if query(s.AccessToken, body, 200)["accepted"] != false {
 		t.Fatal("unknown event accepted")
 	}
 	expect(t, call(f.g, "POST", "/chat/v1/handoff", s.AccessToken, map[string]any{}), 200)
+	if query(s.AccessToken, body, 200)["read_allowed"] != false {
+		t.Fatal("waiting conversation allowed read")
+	}
 	sent := send(t, f, s, "event-1", body["content"])
 	before := history(t, f, s)
 	got := query(s.AccessToken, body, 200)
@@ -52,6 +58,9 @@ func TestMessageReceiptIsScopedReadOnlyAndWorksAfterClosure(t *testing.T) {
 	row = deskAction(t, f, 0, map[string]any{"conversation_id": s.ConversationID, "action": "claim", "revision": row.Revision}, 200)
 	deskAction(t, f, 0, map[string]any{"conversation_id": s.ConversationID, "action": "close", "revision": row.Revision}, 200)
 	closed := history(t, f, s)
+	if query(s.AccessToken, map[string]string{"event_id": "new", "content": "q"}, 200)["read_allowed"] != false {
+		t.Fatal("closed conversation allowed a new read")
+	}
 	if query(s.AccessToken, body, 200)["accepted"] != true || !reflect.DeepEqual(closed, history(t, f, s)) {
 		t.Fatal("closed receipt failed or reopened conversation")
 	}

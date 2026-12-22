@@ -34,6 +34,62 @@ try {
     check($bridge->handle('GET', 'messages', $headers($a, $s1['access_token']), '')[0] === 200, 'owner access');
     $key = 'omni-chat:v1:' . hash_hmac('sha256', $a, $config['secret']);
     $receiptBody = '{"event_id":"receipt-1","content":"test"}';
+    $reads=0;
+    $guarded=new \OmniChat\Bridge($config,$auth,$get,$set,$transport,static function() use (&$reads) {
+        ++$reads;
+        return ['kind'=>'answer','text'=>'safe'];
+    });
+    foreach ([false,true,null] as $allowed) {
+        $sent=null;
+        $hook=static function($method,$path,$token,$body) use ($allowed,$s1,&$sent) {
+            if ($path==='/chat/v1/message-receipt') return [200,['event_id'=>'receipt-1',
+                'conversation_id'=>$s1['conversation_id'],'read_allowed'=>$allowed,'accepted'=>false]];
+            $sent=$body;
+            return [200,[]];
+        };
+        $code=$guarded->handle('POST','messages',$headers($a,$s1['access_token']),$receiptBody)[0];
+        check($code===($allowed===null?503:200) && ($sent['host_reply']??null)===($allowed?'safe':null),'read gate');
+        check(($sent===null)===($allowed===null),'forward only on valid preflight');
+    }
+    check($reads===1,'read only when permitted');
+    require_once __DIR__.'/OrderShipping.php';
+    $orders=[]; $classifications=0; $messages=[];
+    $lookup=static function($uid,$number) use (&$orders) {
+        $orders[]=[$uid,$number];
+        return ['paid'=>1,'is_cancel'=>0,'refund_status'=>0,'shipping_type'=>1,'status'=>0];
+    };
+    $registry=\OmniChat\CustomerRead::register([\OmniChat\OrderShipping::capability(true,$lookup)],2000,
+        static function(){},static function()use(&$classifications){++$classifications;return 'order.shipping';});
+    $hook=static function($method,$path,$token,$body)use(&$messages,$s1) {
+        $base=['conversation_id'=>$s1['conversation_id']];
+        if ($path==='/chat/v1/message-receipt') return [200,$base+['event_id'=>$body['event_id'],'read_allowed'=>true,'accepted'=>false]];
+        if ($method==='GET') return [200,$base+['status'=>'bot_active','messages'=>$messages]];
+        $id=$body['event_id'];
+        $messages=[['role'=>'customer','id'=>$id,'content'=>$body['content']],
+            ['role'=>'bot','id'=>'r'.$id,'content'=>$body['host_reply']??'ordinary','reply_to_message_id'=>$id]];
+        return [200,$base+['message_id'=>$id,'reply_message_id'=>'r'.$id,'outcome'=>'replied']];
+    };
+    $multi=new \OmniChat\Bridge($config,$auth,$get,$set,$transport,$registry['customerRead']);
+    $turn=static function($text)use($multi,$headers,$a,$s1,&$messages){
+        static $n=0;
+        $body=json_encode(['event_id'=>'turn'.(++$n),'content'=>$text]);
+        check($multi->handle('POST','messages',$headers($a,$s1['access_token']),$body)[0]===200,'turn '.$n);
+        return $messages[1]['content'];
+    };
+    check($turn('我买的东西仓库安排寄走了吗？')!=='ordinary','model clarification');
+    check($turn('最近那笔')==='这笔订单尚未发货。','follow latest');
+    check($turn('那另一笔呢？')===\OmniChat\OrderShipping::ASK && count($orders)===1,'no inferred second order');
+    $turn('是 A123');
+    $turn('再查一下');
+    $turn('那 B456 呢？');
+    check($orders===[['3',null],['3','A123'],['3','A123'],['3','B456']],'refresh and switch');
+    $messages[1]['id']='different';
+    check($turn('再查一下')==='ordinary','mismatched reply');
+    $turn('订单号 C789 发货了吗？');
+    $cache[$key.':read:'.hash('sha256',$s1['access_token'])]['until']=time()-1;
+    check($turn('现在呢')==='ordinary' && count($orders)===5 && $classifications===1,'expired context cannot trigger model or read');
+    $turn('我的订单发货了吗？');
+    check($turn('A123 B456')!=='这笔订单尚未发货。' && count($orders)===5,'never concatenate order numbers');
     $hook = static function ($method, $path, $token, $body) {
         check($method === 'POST' && $path === '/chat/v1/message-receipt' && $body === ['event_id'=>'receipt-1','content'=>'test'], 'receipt exact upstream');
         return [200, ['accepted'=>true,'message_id'=>'m1']];

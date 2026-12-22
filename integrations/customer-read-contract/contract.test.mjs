@@ -7,11 +7,14 @@ import {repairProgress} from '../device-repair/customer-read.mjs';
 import {replyText} from '../host-kit/customer-read.mjs';
 
 function shipping({lookup}){
-  return async ({customerID,content,previousExchange})=>{
+  return async ({customerID,content,previousExchange,rememberRead})=>{
     const x={customerID,content};
     for(let i=0;i<3;i++){
       const y=JSON.parse(execFileSync('php',[fileURLToPath(new URL('./order-fixture.php',import.meta.url))],{input:JSON.stringify(x),timeout:3000}));
-      if(y.result)return y.result;
+      if(y.result){
+        if(y.context)rememberRead?.(y.context);
+        return y.result;
+      }
       if(y.need==='previous')x.previous=await previousExchange();
       else if(y.need==='lookup'){try{x.row=lookup(y.customerID,y.number);}catch{x.row=null;x.failed=true;}}
       else throw Error('unexpected fixture request');

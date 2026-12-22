@@ -1,0 +1,16 @@
+[
+  [{"selector":"latest"},{"outcome":"found","state":"ready"},"answer","ok",1],
+  [{"selector":"reference","reference":"R-123"},{"outcome":"not_found"},"answer","missing",1],
+  [{"selector":"clarify"},null,"clarify","which",0],
+  [{"selector":"latest"},{"outcome":"found","state":"private-note"},"unavailable","retry",1],
+  [{"selector":"latest"},{"outcome":"found","state":"ready","row":"private"},"unavailable","retry",1],
+  [{"selector":"latest"},{"outcome":"not_found","text":"private"},"unavailable","retry",1],
+  [{"selector":"latest"},{"outcome":"unavailable"},"unavailable","retry",1],
+  [{"selector":"latest"},null,"unavailable","retry",1],
+  [{"selector":"latest","customerID":"other"},null,"reject",null,0],
+  [{"selector":"reference"},null,"reject",null,0],
+  [{"selector":"reference","reference":"x y"},null,"reject",null,0],
+  [{"selector":"all"},null,"reject",null,0],
+  [{"selector":"latest","reference":"x"},null,"reject",null,0],
+  [{"selector":"latest"},null,"reject",null,0,false]
+]

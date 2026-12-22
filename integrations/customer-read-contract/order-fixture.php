@@ -8,10 +8,14 @@ $request=['customerID'=>$x['customerID'],'content'=>$x['content'],'previousExcha
     if (!array_key_exists('previous',$x)) {echo json_encode(['need'=>'previous']);exit;}
     return $x['previous'];
 }];
-$result=\OmniChat\OrderShipping::read($request,static function($uid,$number)use($x){
+$capability=\OmniChat\OrderShipping::capability(true,static function($uid,$number)use($x){
     if (!array_key_exists('row',$x)) {echo json_encode(['need'=>'lookup','customerID'=>$uid,'number'=>$number]);exit;}
     if (!empty($x['failed'])) throw new RuntimeException('fixture unavailable');
     return $x['row'];
 });
+$registry=\OmniChat\CustomerRead::register([$capability]);
+$context=null;
+$request['rememberRead']=static function(array $value)use(&$context){$context=$value;};
+$result=$registry['customerRead']($request);
 \OmniChat\CustomerRead::text($result); // Validate with the actual PHP host boundary.
-echo json_encode(['result'=>$result],JSON_THROW_ON_ERROR);
+echo json_encode(['result'=>$result,'context'=>$context],JSON_THROW_ON_ERROR);

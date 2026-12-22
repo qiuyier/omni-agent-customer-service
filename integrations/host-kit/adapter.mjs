@@ -10,7 +10,8 @@ const assets = fileURLToPath(new URL('../../internal/webchat/ui/', import.meta.u
 const cookieName = 'standalone_login';
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-const failure = (status,code) => Object.assign(Error(code),{status,code});
+class HostFailure extends Error {}
+const failure = (status,code) => Object.assign(new HostFailure(code),{status,code});
 const routes = new Map([['/','index.html'],['/chat/','index.html'],['/assets/app.js','assets/app.js'],['/assets/app.css','assets/app.css']]);
 
 async function boundedBody(stream, limit) {
@@ -190,7 +191,7 @@ export async function startAdapter({gatewayOrigin,hostSecret,now=Date.now,storag
         strictObject(body,['event_id','content']);
         if(typeof body.event_id!=='string'||typeof body.content!=='string'||!body.content.trim()||Buffer.byteLength(body.content)>4000)throw failure(400,'invalid_request');
       }
-      let data;
+      let data,pendingRead;
       try {
         let proof;
         if(customerRead && req.method==='POST' && url==='/chat/v1/messages'){
@@ -202,9 +203,29 @@ export async function startAdapter({gatewayOrigin,hostSecret,now=Date.now,storag
             await check();
             if(h.status!=='bot_active'||h.conversation_id!==cap.conversation_id||!Array.isArray(h.messages))return null;
             const [q,a]=h.messages.slice(-2);
-            return q?.role==='customer'&&q.id&&a?.role==='bot'&&a.reply_to_message_id===q.id?{question:q.content,answer:a.content}:null;
+            if(q?.role!=='customer'||!q.id||a?.role!=='bot'||a.reply_to_message_id!==q.id)return null;
+            const last=s.lastRead;
+            const valid=last&&last.binding===digest(cap.access_token)&&last.until>now()&&last.question===q.id&&last.reply===a.id&&last.answer===digest(a.content);
+            return {question:q.content,answer:a.content,readContext:valid?last.context:null};
           };
-          const answer=replyText(await customerRead({customerID:s.user.id,content:body.content,previousExchange}));
+          const receipt=await remote('/chat/v1/message-receipt','POST',cap.access_token,body);
+          await check();
+          if(receipt?.conversation_id!==cap.conversation_id||receipt.event_id!==body.event_id||
+             typeof receipt.read_allowed!=='boolean'||typeof receipt.accepted!=='boolean'||
+             (receipt.read_allowed&&receipt.accepted&&receipt.retry_allowed!==true)){
+            throw failure(503,'read_preflight_unavailable');
+          }
+          let answer=null;
+          if(receipt.read_allowed){
+            try{
+              answer=replyText(await customerRead({customerID:s.user.id,content:body.content,previousExchange,checkSession:check,
+                rememberRead:context=>{pendingRead=context;}}));
+            }catch(error){
+              await check();
+              if(error instanceof HostFailure)throw error;
+              throw failure(503,'read_unavailable');
+            }
+          }
           await check();
           if(answer!==null){
             const mac=createHmac('sha256',createHash('sha256').update(hostSecret).digest()).update('omni-host-reply-v1');
@@ -217,6 +238,10 @@ export async function startAdapter({gatewayOrigin,hostSecret,now=Date.now,storag
       catch(e){if(e.status===401&&s.cap===cap)s.cap=null;throw e;}
       // Logout cannot undo an admitted send, but must suppress its late response.
       if(!await current(login)||s.cap!==cap||Date.parse(cap.expires_at)<=now())throw failure(401,'chat_session_required');
+      if(pendingRead&&body.host_reply&&data.outcome==='replied'&&data.conversation_id===cap.conversation_id&&data.message_id&&data.reply_message_id){
+        s.lastRead={binding:digest(cap.access_token),until:Math.min(now()+300000,Date.parse(cap.expires_at)),question:data.message_id,reply:data.reply_message_id,
+          answer:digest(body.host_reply),context:pendingRead};
+      }
       respond(res,200,data);
     }catch(e){if(!res.headersSent)respond(res,e.status||500,{code:e.code||'internal_error'});else res.end();}
     finally{active--;}

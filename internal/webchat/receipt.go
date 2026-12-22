@@ -29,6 +29,7 @@ func (g *Gateway) receipt(w http.ResponseWriter, r *http.Request, claims identit
 	result := struct {
 		ConversationID string `json:"conversation_id"`
 		EventID        string `json:"event_id"`
+		ReadAllowed    bool   `json:"read_allowed"`
 		Accepted       bool   `json:"accepted"`
 		ReplyStatus    string `json:"reply_status,omitempty"`
 		RetryAllowed   bool   `json:"retry_allowed"`
@@ -37,6 +38,7 @@ func (g *Gateway) receipt(w http.ResponseWriter, r *http.Request, claims identit
 	err := g.repo.WithinTx(r.Context(), func(tx conversation.Transaction) error {
 		current, err := tx.FindConversation(claims.conversation)
 		if errors.Is(err, conversation.ErrConversationNotFound) {
+			result.ReadAllowed = true
 			return nil
 		}
 		if err != nil {
@@ -47,6 +49,7 @@ func (g *Gateway) receipt(w http.ResponseWriter, r *http.Request, claims identit
 		}
 		message, err := tx.FindMessageByExternalID(claims.channel, mapped("event", claims.conversation, request.EventID))
 		if errors.Is(err, conversation.ErrMessageNotFound) {
+			result.ReadAllowed = current.Status() == conversation.StatusBotActive
 			return nil
 		}
 		if err != nil {
@@ -84,6 +87,7 @@ func (g *Gateway) receipt(w http.ResponseWriter, r *http.Request, claims identit
 		}
 		if latest == message.ID() {
 			result.ReplyStatus = "not_replied"
+			result.ReadAllowed = true
 			result.RetryAllowed = true
 		}
 		return nil
