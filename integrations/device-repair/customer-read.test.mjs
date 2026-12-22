@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {serviceQueries} from './service-queries.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createFixture} from '../fresh-onboarding/fixture.mjs';
 import {repairProgress,sqliteRepairRead} from './customer-read.mjs';
@@ -89,4 +90,37 @@ test('model clarification continues only for the last verified turn of the same 
   await send(b,'现在呢？');
   assert.deepEqual(prompts,[initial,'周末营业吗？']);
   assert.deepEqual(queries.slice(3),[[b.id,'R-999']]);
+});
+
+test('one signed conversation switches among four services without carrying an old reference',async t=>{
+  const reads=[],models=[];
+  const lookup=(id,state)=>(owner,number)=>{reads.push([owner,id,number]);return {state};};
+  const registry=serviceQueries({
+    shipping:lookup('shipping','pending'),refund:lookup('refund','processing'),
+    delivery:lookup('delivery','sent'),repair:lookup('repair','ready')
+  },{audit:()=>{},complete:m=>{models.push(m);return 'order.shipping';}});
+  const {call,a,b}=await openLab(t,registry.customerRead);
+  let n=0;
+  async function send(user,content){
+    await call('/chat/v1/messages',{...user,body:{event_id:'mix-'+(++n),content}});
+  }
+  await send(a,'订单号 A101 发货了吗？');
+  await send(a,'那退款呢？');
+  assert.equal(reads.length,1);
+  await send(a,'订单号 B202');
+  await send(a,'订单号 C303 物流到哪了？');
+  await send(a,'那维修呢？');
+  assert.equal(reads.length,3);
+  await send(a,'R-404');
+  const history=(await call('/chat/v1/messages',a)).data.messages.filter(m=>m.role==='bot');
+  assert.deepEqual(history.map(m=>m.content),['这笔订单尚未发货。','请提供要查询退款进度的订单号。',
+    '退款正在处理中。','已发出，暂不提供实时轨迹。','你想查哪一笔维修？请提供维修单号，例如 R-123。','这笔维修单已修好，可以领取。']);
+  await send(b,'再查一下');
+  await send(b,'订单号 A101 发货了吗，退款进度呢？');
+  assert.equal(models.length,0);
+  await send(b,'订单号 A101 的退款现在办到哪一步了？');
+  assert.equal(models.length,1);
+  assert.match(models[0][0].content,/order\.refund/);
+  assert.doesNotMatch(models[0][0].content,/order\.shipping|repair\.progress/);
+  assert.deepEqual(reads,[[a.id,'shipping','A101'],[a.id,'refund','B202'],[a.id,'delivery','C303'],[a.id,'repair','R-404']]);
 });

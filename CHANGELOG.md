@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 新增[多业务查询切换](docs/customer-read-contract.md#多业务切换)；CRMEB 可独立启用退款与配送阶段查询，Node 示例支持发货、退款、配送和维修。
+
 - 新增宿主级[多轮查询承接](docs/customer-read-contract.md#多轮查询与上下文承接)：规则或模型追问后可补充、更换单号和刷新状态；不猜测“另一笔”，不跨登录或咨询承接。
 
 - Node 和 PHP 宿主可选启用自然语言查询分类，规则优先，模型仅选择已启用的候选能力，参数与执行仍由宿主控制。默认关闭，见[模型接入和数据范围](docs/customer-read-contract.md#可选自然语言选择查询能力)。

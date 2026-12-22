@@ -10,6 +10,7 @@ final class CustomerRead
         $entries = [];
         $list = [];
         $candidates = [];
+        $topics = [];
         foreach ($definitions as $d) {
             $id = $d['id'] ?? null;
             $enabled = is_array($d) && array_key_exists('enabled', $d) ? $d['enabled'] : false;
@@ -31,6 +32,13 @@ final class CustomerRead
                 self::text(['kind'=>'clarify','text'=>$prompt]);
                 if ($enabled) $candidates[$id]=['description'=>$description,'extract'=>$extract,'prompt'=>$prompt];
             }
+            if (array_key_exists('topic',$d)) {
+                if (!$structured || !is_array($d['topic']) || !$d['topic']) throw new \InvalidArgumentException('invalid read topic');
+                foreach ($d['topic'] as $word) {
+                    if (!is_string($word) || trim($word)==='') throw new \InvalidArgumentException('invalid read topic');
+                }
+                $topics[$id]=array_values($d['topic']);
+            }
             if (array_key_exists('followUp',$d) && (!$structured || !is_callable($d['followUp']))) {
                 throw new \InvalidArgumentException('invalid follow-up');
             }
@@ -50,7 +58,7 @@ final class CustomerRead
             }
             $list[] = ['id'=>$id, 'enabled'=>$enabled];
         }
-        $dispatch = static function(array $request) use ($entries,$timeoutMs,$audit,$complete,$candidates): array {
+        $dispatch = static function(array $request) use ($entries,$timeoutMs,$audit,$complete,$candidates,$topics): array {
             $loaded = false;
             $history = null;
             $fetch = $request['previousExchange'];
@@ -61,7 +69,19 @@ final class CustomerRead
                 }
                 return $history;
             };
-            $input = ['content'=>$request['content'], 'previousExchange'=>$previous];
+            $target=null;
+            $disabledTopic=false;
+            foreach ($topics as $id=>$topic) {
+                if (!array_filter($topic,static fn($word)=>strpos($request['content'],$word)!==false)) continue;
+                if (!$entries[$id]['enabled']) {
+                    $disabledTopic=true;
+                    continue;
+                }
+                if ($target!==null) return ['kind'=>'clarify','text'=>'请一次只说明一项要查询的业务，并提供对应的单号或信息。'];
+                $target=$id;
+            }
+            if ($target===null && $disabledTopic) return ['kind'=>'pass'];
+            $input = ['content'=>$request['content'], 'previousExchange'=>$target===null?$previous:static fn()=>null];
             $selected = null;
             $fragment=false;
             $remember=static function(array $entry,?string $reference) use ($request) {
@@ -70,10 +90,10 @@ final class CustomerRead
                 }
             };
             foreach ($entries as $id=>$entry) {
-                if (!$entry['enabled']) continue;
+                if (!$entry['enabled'] || ($target!==null && $target!==$id)) continue;
                 if (isset($entry['plan'])) {
                     $params = $entry['plan']($input);
-                    if ($params===null && isset($entry['followUp'])) {
+                    if ($params===null && $target===null && isset($entry['followUp'])) {
                         $follow=$entry['followUp']($input['content']);
                         if ($follow!==null) {
                             $fragment=true;
@@ -100,7 +120,9 @@ final class CustomerRead
             if ($selected===null && $fragment) return ['kind'=>'pass'];
             if ($selected===null && $complete!==null && $candidates) {
                 if (!is_string($request['customerID']??null) || trim($request['customerID'])==='') throw new \InvalidArgumentException('missing customer identity');
-                $choice=self::classify($complete,$candidates,$input['content'],$timeoutMs,$audit);
+                if ($target!==null && !isset($candidates[$target])) return ['kind'=>'pass'];
+                $catalog=$target===null?$candidates:[$target=>$candidates[$target]];
+                $choice=self::classify($complete,$catalog,$input['content'],$timeoutMs,$audit);
                 if ($choice==='PASS') return ['kind'=>'pass'];
                 if ($choice==='CLARIFY') return ['kind'=>'clarify','text'=>'请一次只说明一项要查询的业务，并提供对应的单号或信息。'];
                 if ($choice===null) return ['kind'=>'unavailable','text'=>'暂时无法识别查询，请稍后再试。'];

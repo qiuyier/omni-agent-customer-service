@@ -17,20 +17,38 @@ await mountSupport({...options, customerRead: registry.customerRead});
 // registry.list() 仅列 id、enabled，不返回函数和凭据。
 ~~~
 
-PHP 示例（需加载 CustomerRead.php、OrderShipping.php）：
+PHP 示例（需加载 CustomerRead.php、OrderQueries.php 和其依赖 OrderShipping.php）：
 
 ~~~php
-$registry = \OmniChat\CustomerRead::register([
-    \OmniChat\OrderShipping::capability(true),
-    // 在此追加其他能力定义。
-]);
+$definitions = \OmniChat\OrderQueries::definitions($config);
+$registry = \OmniChat\CustomerRead::register($definitions);
 $customerRead = $registry['customerRead']; // 交给 Bridge
 $list = $registry['list']; // 仅服务端查看
 ~~~
 
 先匹配再执行。plan 或旧 match 只接收 content 和按需调用的 previousExchange，不提供客户身份，不得读取业务表或产生副作用；同一请求至多加载一次上轮问答，不跨客户缓存。关闭项跳过匹配。零命中返回 pass，多项命中返回 clarify，均不执行 execute 或旧 read。唯一命中才将已验证客户身份交给该项执行函数，执行结果不再转给其他项。冲突时请客户重新明确问题，不自动选第一项或组合查询。匹配函数由可信宿主编写，不是沙箱。
 
-旧单回调仍可直接绑定，但只有经过注册表才能获得下述执行时限和审计。CRMEB 仍由原 order_shipping_lookup 控制；同步更新 Bridge.php、OmniChat.php、CustomerRead.php 和 OrderShipping.php。
+旧单回调仍可直接绑定，但只有经过注册表才能获得下述执行时限和审计。CRMEB 同步更新 Bridge.php、OmniChat.php、CustomerRead.php、OrderQueries.php 和 OrderShipping.php。独立开关见[订单业务接入](customer-read.md)。
+
+## 多业务切换
+
+结构化能力可选声明 topic，例如 `topic: ['维修进度','送修','修好']`。由宿主指定非空关键词数组，按原文子串匹配，宜选能区分业务的表达，不要把共享的“订单号”作为业务关键词。
+
+- 唯一启用项命中：本条不取上一个业务的上下文，先运行该项 plan；如果需要模型，只提供这一项，模型返回其他 ID 一律拒绝。未提供必要编号时重新追问。
+- 多个启用项命中：要求分别提问，不读表、不调分类器。只有停用项命中时 pass，不调用停用函数，也不让模型改选其他项。关键词没有命中则沿用普通规则、上轮承接与可选分类。关键词是路由提示，不是鉴权。
+- 不同业务可以用同一条聊天通道，各自负责校验客户归属、选择条件和公开状态。接入新业务无需改 Go 网关。
+
+[Node 多业务示例](../integrations/device-repair/service-queries.mjs)：
+
+~~~js
+const registry = serviceQueries({
+  shipping: lookupShipping, refund: lookupRefund,
+  delivery: lookupDelivery, repair: lookupRepair
+}, {complete});
+await mountSupport({...options, customerRead: registry.customerRead});
+~~~
+
+读取器签名为 `lookup(customerID, reference, {signal, timeoutMs})`，只返回本人可见的 `{state}` 或 null。各状态白名单见示例。省略不提供的读取器，complete 也可省略。示例只按具体单号查，必须接入自己的数据源。CRMEB 不自带维修表。
 
 ## 执行保护与审计
 
@@ -70,7 +88,7 @@ const complete = intentModel({
 const registry = registerReads([repairCapability({lookup, enabled:true})], {complete});
 ~~~
 
-PHP：在 [注册表](../integrations/crmeb/CustomerRead.php) 第四个参数传入 complete。CRMEB 参考实现需同步部署 [IntentModel.php](../integrations/crmeb/IntentModel.php) 和更新后的控制器、桥接及能力文件，确保 PHP 进程有 cURL 和上述三个环境变量。在私有 config.json 同时设置 order_shipping_lookup、intent_model_enabled 为布尔 true。关闭后者即可恢复纯规则模式。
+PHP：在 [注册表](../integrations/crmeb/CustomerRead.php) 第四个参数传入 complete。CRMEB 参考实现需同步部署 [IntentModel.php](../integrations/crmeb/IntentModel.php) 和更新后的控制器、桥接及能力文件，确保 PHP 进程有 cURL 和上述三个环境变量。在私有 config.json 将至少一项业务开关和 intent_model_enabled 设为布尔 true。关闭后者即可恢复纯规则模式。
 
 离线测试使用虚构模型输出，验证路由与拒绝行为，不代表实际模型的语义准确率。
 
@@ -139,7 +157,7 @@ node integrations/customer-read-contract/intent-lab.mjs --allow-real-ai
 3. 在可信代码里绑定：Node 将 customerRead 传给 mountSupport；PHP 将 callable 传入 Bridge 构造器最后一个参数，参数顺序见 OmniChat.php 的绑定示例。不要从浏览器或用户可编辑的 JSON 加载函数。Node 旧版 null/string 回调保留兼容，新接入请用上述结构。
 4. 运行下面的公共行为测试，把本业务的提问、追问、两个虚构客户和数据读取器作为样例加入。再以该宿主真实登录与真实存储单独联调。
 
-阅读实现：[PHP 订单](../integrations/crmeb/OrderShipping.php)、[Node 维修](../integrations/device-repair/customer-read.mjs)。业务字段和状态留在这两处；上下文校验和签名转发在各语言的适配器，幂等保存与人工接管规则在通用网关。
+阅读实现：[PHP 订单](../integrations/crmeb/OrderQueries.php)、[Node 多业务](../integrations/device-repair/service-queries.mjs)。业务字段和状态留在宿主；上下文校验和签名转发在各语言的适配器，幂等保存与人工接管规则在通用网关。
 
 ## 可重复验收
 

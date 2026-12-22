@@ -5,6 +5,7 @@ export function registerReads(definitions,{complete=null,timeoutMs=2000,audit=ro
   if(complete!==null&&typeof complete!=='function')throw TypeError('invalid intent model');
   const entries=new Map();
   const candidates=new Map();
+  const topics=new Map();
   for(const definition of definitions){
     const {id,enabled=false,match,read}=definition;
     const structured=Object.hasOwn(definition,'plan');
@@ -22,6 +23,11 @@ export function registerReads(definitions,{complete=null,timeoutMs=2000,audit=ro
       replyText({kind:'clarify',text:prompt});
       if(enabled)candidates.set(id,{description,extract,prompt});
     }
+    if(definition.topic!==undefined){
+      if(!structured||!Array.isArray(definition.topic)||!definition.topic.length||
+         definition.topic.some(word=>typeof word!=='string'||!word.trim()))throw TypeError('invalid read topic');
+      topics.set(id,[...definition.topic]);
+    }
     if(definition.followUp!==undefined&&(!structured||typeof definition.followUp!=='function'))throw TypeError('invalid follow-up');
     entries.set(id,structured?{id,enabled,followUp:definition.followUp,plan:definition.plan,execute:definition.execute,
       latest:definition.latest===true,labels:validateLabels(definition.labels)}:{id,enabled,match,read});
@@ -33,12 +39,21 @@ export function registerReads(definitions,{complete=null,timeoutMs=2000,audit=ro
     const remember=reference=>{
       if(selected.followUp)rememberRead?.({capability:selected.id,reference});
     };
+    // Resolve explicit business names before looking at any previous exchange.
+    let target,disabledTopic=false;
+    for(const [id,topic] of topics){
+      if(!topic.some(word=>content.includes(word)))continue;
+      if(!entries.get(id).enabled){disabledTopic=true;continue;}
+      if(target)return {kind:'clarify',text:'请一次只说明一项要查询的业务，并提供对应的单号或信息。'};
+      target=id;
+    }
+    if(!target&&disabledTopic)return {kind:'pass'};
     for(const entry of entries.values()){
-      if(!entry.enabled)continue;
-      const input={content,previousExchange:previous};
+      if(!entry.enabled||(target&&target!==entry.id))continue;
+      const input={content,previousExchange:target?()=>null:previous};
       if(entry.plan){
         let plan=await entry.plan(input);
-        if(plan===null&&entry.followUp){
+        if(plan===null&&!target&&entry.followUp){
           const follow=entry.followUp(content);
           if(follow!==null){
             fragment=true;
@@ -62,7 +77,9 @@ export function registerReads(definitions,{complete=null,timeoutMs=2000,audit=ro
     if(!selected&&fragment)return {kind:'pass'};
     if(!selected&&complete&&candidates.size){
       if(typeof customerID!=='string'||!customerID.trim())throw TypeError('missing customer identity');
-      const choice=await classify(complete,candidates,content,timeoutMs,audit);
+      if(target&&!candidates.has(target))return {kind:'pass'};
+      const catalog=target?new Map([[target,candidates.get(target)]]):candidates;
+      const choice=await classify(complete,catalog,content,timeoutMs,audit);
       if(choice==='PASS')return {kind:'pass'};
       if(choice==='CLARIFY')return {kind:'clarify',text:'请一次只说明一项要查询的业务，并提供对应的单号或信息。'};
       if(!choice)return {kind:'unavailable',text:'暂时无法识别查询，请稍后再试。'};

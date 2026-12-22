@@ -50,17 +50,16 @@ final class OmniChat
         $config = Config::get('omni_chat', []);
         $config['lock_dir'] = runtime_path() . 'omni-chat-locks';
         $customerRead = null;
-        if (($config['order_shipping_lookup'] ?? false) === true) {
-            require_once root_path() . 'extend/omni_chat/OrderShipping.php';
+        if (($config['order_shipping_lookup']??false)===true || ($config['order_refund_lookup']??false)===true
+            || ($config['order_delivery_lookup']??false)===true) {
+            require_once root_path() . 'extend/omni_chat/OrderQueries.php';
             require_once root_path() . 'extend/omni_chat/CustomerRead.php';
             $complete=null;
             if (($config['intent_model_enabled']??false)===true) {
                 require_once root_path() . 'extend/omni_chat/IntentModel.php';
                 $complete=[\OmniChat\IntentModel::class,'complete'];
             }
-            $registry = \OmniChat\CustomerRead::register([
-                \OmniChat\OrderShipping::capability(true),
-            ],2000,null,$complete);
+            $registry = \OmniChat\CustomerRead::register(\OmniChat\OrderQueries::definitions($config),2000,null,$complete);
             $customerRead = $registry['customerRead'];
         }
         $bridge = new \OmniChat\Bridge($config, static function (string $token): string {
