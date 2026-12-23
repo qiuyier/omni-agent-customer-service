@@ -38,6 +38,7 @@ final class OrderQueries
         return [
             'id'=>'order.'.$type,'enabled'=>$enabled,
             'topic'=>$keywords,
+            'pairAliases'=>$refund?['钱退回','退回的款项']:['派送'],
             'labels'=>$states+[
                 'clarify'=>'请提供要查询'.$title.'进度的订单号。',
                 'not_found'=>$shipping['labels']['not_found'],
@@ -53,6 +54,7 @@ final class OrderQueries
             ],
             'plan'=>static function(array $input) use ($question): ?array {
                 $text=trim($input['content']);
+                if ($input['corrected']??false) $text=preg_replace('/退款$/uD','退款进度',$text);
                 $prefix='(?:请问|帮我查一下|查一下|那|我的|这笔|这单)?';
                 $number='(?:订单(?:号)?[:：#]?\s*([A-Za-z0-9_-]{1,32})?)?';
                 if (!preg_match('~^'.$prefix.'\s*'.$number.'\s*的?(?:'.$question.')[?？。！!]*$~uD',$text,$m)) return null;

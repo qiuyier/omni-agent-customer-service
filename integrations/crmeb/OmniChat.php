@@ -59,7 +59,14 @@ final class OmniChat
                 require_once root_path() . 'extend/omni_chat/IntentModel.php';
                 $complete=[\OmniChat\IntentModel::class,'complete'];
             }
-            $registry = \OmniChat\CustomerRead::register(\OmniChat\OrderQueries::definitions($config),2000,null,$complete);
+            $registry = \OmniChat\CustomerRead::register(
+                \OmniChat\OrderQueries::definitions($config),
+                $config['read_timeout_ms']??\OmniChat\CustomerRead::DEFAULT_READ_TIMEOUT_MS,
+                null,$complete,
+                $config['intent_timeout_ms']??\OmniChat\CustomerRead::DEFAULT_INTENT_TIMEOUT_MS,
+                ($config['split_intents']??false)===true,
+                ($config['numeric_pairs']??false)===true
+            );
             $customerRead = $registry['customerRead'];
         }
         $bridge = new \OmniChat\Bridge($config, static function (string $token): string {

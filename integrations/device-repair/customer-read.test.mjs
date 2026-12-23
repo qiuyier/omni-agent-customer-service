@@ -124,3 +124,37 @@ test('one signed conversation switches among four services without carrying an o
   assert.doesNotMatch(models[0][0].content,/order\.shipping|repair\.progress/);
   assert.deepEqual(reads,[[a.id,'shipping','A101'],[a.id,'refund','B202'],[a.id,'delivery','C303'],[a.id,'repair','R-404']]);
 });
+
+test('correction clears previous context and binds the next turn to the revised service',async t=>{
+  const reads=[];
+  const {customerRead}=serviceQueries({
+    delivery:(owner,no)=>{reads.push(['delivery',owner,no]);return {state:'sent'};},
+    refund:(owner,no)=>{reads.push(['refund',owner,no]);return {state:'processing'};}
+  },{audit:()=>{},complete:()=>reads.push('model')});
+  const {a,call}=await openLab(t,customerRead);
+  const turns=['订单号 A101 物流状态','改查退款','订单号 B202','物流和退款我都想查','再查一下'];
+  for(const [i,content] of turns.entries()){
+    await call('/chat/v1/messages',{...a,body:{event_id:'correction-'+i,content}});
+  }
+  const {data}=await call('/chat/v1/messages',a);
+  const replies=data.messages.filter(m=>m.role==='bot').map(m=>m.content);
+  assert.match(replies[1],/退款.*订单号/);
+  assert.match(replies[2],/退款正在处理中/);
+  assert.match(replies[3],/一次只/);
+  assert.deepEqual(reads,[['delivery',a.id,'A101'],['refund',a.id,'B202']]);
+});
+
+test('two services share one signed reply, never a customer or replayed lookup',async t=>{
+  const reads=[];
+  const lookup=state=>(owner,no)=>{reads.push([owner,no]);return owner===a.id?{state}:null;};
+  const {customerRead}=serviceQueries({refund:lookup('processing'),repair:lookup('ready')},
+    {splitIntents:true,audit:()=>{},complete:()=>reads.push('model')});
+  const {call,a,b}=await openLab(t,customerRead);
+  const body={event_id:'pair-1',content:'订单号 A101 退款进度？另外维修单号 R-404 修好了吗？'};
+  for(const user of [a,a,b])await call('/chat/v1/messages',{...user,body});
+  const replies=async user=>(await call('/chat/v1/messages',user)).data.messages.filter(m=>m.role==='bot').map(m=>m.content);
+  assert.deepEqual(await replies(a),['退款：退款正在处理中。\n维修进度：这笔维修单已修好，可以领取。']);
+  assert.deepEqual(await replies(b),['退款：没有找到你可查看的订单记录。\n维修进度：没有找到你可查看的维修单。']);
+  await call('/chat/v1/messages',{...a,body:{event_id:'pair-2',content:'再查一下'}});
+  assert.deepEqual(reads,[[a.id,'A101'],[a.id,'R-404'],[b.id,'A101'],[b.id,'R-404']]);
+});

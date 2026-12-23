@@ -7,6 +7,16 @@ use OmniChat\CustomerRead;
 use OmniChat\IntentModel;
 use OmniChat\OrderShipping;
 
+foreach ([null,'','disabled','enabled'] as $mode) {
+    $expected=['model'=>'test','messages'=>[],'stream'=>false];
+    if ($mode) $expected['thinking']=['type'=>$mode];
+    if (IntentModel::payload('test',[],$mode)!==$expected) throw new RuntimeException('unexpected thinking setting');
+}
+try {
+    IntentModel::payload('test',[],'invalid');
+    throw new RuntimeException('invalid mode accepted');
+} catch (InvalidArgumentException $expectedError) {}
+
 $calls=$rows=$requests=[];
 $order=OrderShipping::capability(true,static function($owner,$number) use (&$calls) {
     $calls[]=[$owner,$number];
@@ -34,7 +44,7 @@ foreach (['hidden'=>'unavailable','order.shipping A123'=>'unavailable','PASS'=>'
     if ($ask($question)['kind']!==$kind) throw new RuntimeException('bad selection');
 }
 $response='slow';
-$slow=CustomerRead::register([$order],2,$audit,$complete)['customerRead'];
+$slow=CustomerRead::register([$order],2000,$audit,$complete,2)['customerRead'];
 $slow(['content'=>$question,'customerID'=>'private-owner','previousExchange'=>static fn()=>null]);
 if (end($rows)['outcome']!=='timeout' || count($calls)!==3 || preg_match('/A123|private-owner|hidden/',json_encode($rows))) {
     throw new RuntimeException('unsafe audit or lookup');

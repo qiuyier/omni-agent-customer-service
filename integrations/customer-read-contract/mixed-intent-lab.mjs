@@ -1,3 +1,5 @@
+import {pairs} from './pair-cases.mjs';
+import {DEFAULT_INTENT_TIMEOUT_MS} from '../host-kit/customer-read.mjs';
 import {readFileSync} from 'node:fs';
 import {parseEnv} from 'node:util';
 import {intentModel} from '../host-kit/intent-model.mjs';
@@ -23,17 +25,18 @@ const cases=[
   ['explicit-mix','订单号 G111 发货了吗，退款进度也查一下。',null,'clarify'],
   ['after-mix','再查一下',null,'pass'],
   ['direct','订单号 H222 物流状态',null,'answer',D,'H222'],
-  ['explicit-correction','订单号 J333，不查物流了，改查退款进度。',null,'clarify']
+  ['explicit-correction','订单号 J333，不查物流了，改查退款进度。',null,'answer',F,'J333']
 ];
 
 const mode=process.argv[2];
 const filter=process.argv[3];
 if(!['--offline','--allow-real-ai'].includes(mode)||process.argv.length>4||
-   (filter!==undefined&&!['--tail','--last','--mixed','--write'].includes(filter))){
-  throw Error('choose --offline or --allow-real-ai [--tail|--last|--mixed|--write]');
+   (filter!==undefined&&!['--pairs','--tail','--last','--mixed','--write'].includes(filter))){
+  throw Error('choose --offline or --allow-real-ai [--pairs|--tail|--last|--mixed|--write]');
 }
 const start=filter==='--last'?'foreign':'write';
-const batch=filter==='--mixed'||filter==='--write'?cases.filter(([id])=>id===filter.slice(2)):
+const pair=filter==='--pairs';
+const batch=pair?pairs:filter==='--mixed'||filter==='--write'?cases.filter(([id])=>id===filter.slice(2)):
   filter?cases.slice(cases.findIndex(([id])=>id===start)):cases;
 const budget=batch.filter(c=>c[2]).length;
 if(budget>10)throw Error('invalid request budget');
@@ -58,7 +61,7 @@ if(live){
 const rows=[];
 let stopped=false;
 let previous;
-for(const [id,content,expected,kind,capability,reference] of batch){
+for(const [id,content,expected,kind,capability,reference,second,other] of batch){
   if(stopped&&expected)break;
   let next,candidateCount=0;
   const reads=[],events=[];
@@ -70,24 +73,24 @@ for(const [id,content,expected,kind,capability,reference] of batch){
   const complete=(messages,options)=>{
     const catalog=JSON.parse(messages[0].content.split('候选：').at(-1));
     candidateCount=catalog.length;
-    if(!expected||messages.length!==2||messages[1].content!==content||
+    if(!expected||messages.length!==2||(pair?JSON.stringify(JSON.parse(messages[1].content))!==JSON.stringify(content.replace(/[？?]+$/u,'').split(/[，？](?:另外|还有)?/u)):messages[1].content!==content)||
         candidateCount!==4||!ids.every(key=>catalog.some(c=>c.id===key)))throw Error('unexpected model input');
     return live?client(messages,options):expected;
   };
   const registry=serviceQueries({
     shipping:lookup(S,'pending'),refund:lookup(F,'processing'),
     delivery:lookup(D,'sent'),repair:lookup(R,'ready')
-  },{complete,timeoutMs:10000,audit:row=>events.push(row)});
-  const result=await registry.customerRead({content,customerID:'fixture-owner',
+  },{complete,splitIntents:pair,intentTimeoutMs:pair?DEFAULT_INTENT_TIMEOUT_MS:10000,audit:row=>events.push(row)});
+  const result=await registry.customerRead({content,customerID:'fixture-owner',checkSession:()=>{},
     previousExchange:()=>previous,rememberRead:value=>{next=value;}});
   previous={question:content,answer:result.text??'',readContext:next??null};
   const event=events.find(e=>e.event==='customer_intent');
-  const actual=event?(event.capability??event.outcome.toUpperCase()):null;
-  const correctReads=JSON.stringify(reads)===JSON.stringify(capability?[[capability,reference,'fixture-owner']]:[]);
+  const actual=event?.outcome==='selected_pair'?reads.map(r=>r[0]).join('|'):event?(event.capability??event.outcome.toUpperCase()):null;
+  const correctReads=JSON.stringify(reads)===JSON.stringify(second?[[capability,reference,'fixture-owner'],[second,other,'fixture-owner']]:capability?[[capability,reference,'fixture-owner']]:[]);
   const intentOK=actual===expected&&candidateCount===(expected?4:0);
   const decisionOK=result.kind===kind&&correctReads;
   const row={id,expected,actual,decision:result.kind,read:reads[0]?.[0]??null,
-    wrongRead:reads.length>0&&!correctReads,ms:event?.elapsed_ms??null,status,diagnostic:event?.diagnostic,intentOK,decisionOK};
+    wrongRead:reads.length>0&&!correctReads,ms:event?.elapsed_ms??null,status,response:event?.response,diagnostic:event?.diagnostic,intentOK,decisionOK};
   rows.push(row);
   console.log(JSON.stringify(row));
   if(live&&expected&&(!status||[401,403,429].includes(status)))stopped=true;
@@ -96,6 +99,6 @@ const judged=rows.filter(r=>r.expected);
 const times=judged.filter(r=>!live||r.status===200).map(r=>r.ms).filter(Number.isFinite).sort((a,b)=>a-b);
 const summary={model,requests,responses:times.length,total:rows.length,modelCases:judged.length,correctIntent:judged.filter(r=>r.intentOK).length,
   correctDecision:rows.filter(r=>r.decisionOK).length,wrongReads:rows.filter(r=>r.wrongRead).length,
-  withinDefault:times.filter(t=>t<2000).length,p50:times[Math.ceil(times.length*.5)-1],p95:times[Math.ceil(times.length*.95)-1]};
+  withinDefault:times.filter(t=>t<DEFAULT_INTENT_TIMEOUT_MS).length,p50:times[Math.ceil(times.length*.5)-1],p95:times[Math.ceil(times.length*.95)-1]};
 console.log(JSON.stringify(summary));
 if(rows.length!==batch.length||rows.some(r=>!r.intentOK||!r.decisionOK)||summary.withinDefault!==budget)process.exitCode=1;

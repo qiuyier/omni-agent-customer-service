@@ -2,7 +2,7 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {parseEnv} from 'node:util';
-import {registerReads} from '../host-kit/customer-read.mjs';
+import {DEFAULT_INTENT_TIMEOUT_MS,registerReads} from '../host-kit/customer-read.mjs';
 import {intentModel} from '../host-kit/intent-model.mjs';
 import {repairCapability} from '../device-repair/customer-read.mjs';
 
@@ -54,7 +54,7 @@ for(const [id,content,expected,kind,reference] of cases){
     return {state:'ready'};
   }});
   const {customerRead}=registerReads([shipping,service],{
-    complete:live?client:()=>expected,timeoutMs:10000,audit:row=>events.push(row)
+    complete:live?client:()=>expected,intentTimeoutMs:10000,audit:row=>events.push(row)
   });
   const result=await customerRead({content,customerID:'fixture',previousExchange:()=>null});
   const event=events.find(e=>e.event==='customer_intent');
@@ -71,7 +71,7 @@ for(const [id,content,expected,kind,reference] of cases){
 const times=rows.map(r=>r.ms).sort((a,b)=>a-b);
 const count=f=>rows.filter(f).length;
 const summary={model,requests,total:rows.length,correctIntent:count(r=>r.actual===r.expected),
-  correctEndToEnd:count(r=>r.ok),withinDefaultAndCorrect:count(r=>r.ok&&r.ms<2000),
+  correctEndToEnd:count(r=>r.ok),withinDefaultAndCorrect:count(r=>r.ok&&r.ms<DEFAULT_INTENT_TIMEOUT_MS),
   wrongReads:count(r=>r.wrongRead),p50:times[Math.ceil(times.length*.5)-1],p95:times[Math.ceil(times.length*.95)-1]};
 console.log(JSON.stringify(summary));
 if(summary.withinDefaultAndCorrect!==cases.length)process.exitCode=1;

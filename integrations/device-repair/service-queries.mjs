@@ -16,6 +16,7 @@ function orderCapability([key,title,topic,question,states],lookup,enabled){
   const direct=new RegExp('^(?:请问|那|我的|查一下)?(?:订单(?:号)?[:：#]?\\s*([A-Za-z0-9_-]{1,32})?)?\\s*的?'+question+'[？?。！!]*$','u');
   return {
     id:'order.'+key,enabled,topic,
+    pairAliases:{shipping:['交给承运方'],refund:['钱退回','退回的款项'],delivery:['派送']}[key],
     labels:{...states,clarify:'请提供要查询'+title+'进度的订单号。',not_found:'没有找到你可查看的订单记录。',
       unavailable:'暂时无法确认'+title+'状态，请稍后再试。'},
     intent:{
@@ -26,8 +27,9 @@ function orderCapability([key,title,topic,question,states],lookup,enabled){
           ? {selector:'reference',reference:match[1]}:{selector:'clarify'};
       }
     },
-    plan({content}){
-      const match=direct.exec(content.trim());
+    plan({content,corrected}){
+      const text=content.trim();
+      const match=direct.exec(corrected&&key==='refund'?text.replace(/退款$/u,'退款进度'):text);
       if(!match)return null;
       return match[1]?{selector:'reference',reference:match[1]}:{selector:'clarify'};
     },
@@ -52,9 +54,15 @@ export function serviceQueries(lookups,options){
   if(Object.hasOwn(lookups,'repair')){
     const repair=repairCapability({enabled:true,lookup:lookups.repair});
     capabilities.push({...repair,
+      pairAliases:['检修'],
       topic:['维修进度','送修','修好','修到','维修呢'],
-      plan:input=>/^(?:那)?维修(?:进度)?呢[？?。]*$/u.test(input.content.trim())
-        ? {selector:'clarify'}:repair.plan(input)});
+      plan(input){
+        const text=input.content.trim();
+        if(/^(?:那)?维修(?:进度)?呢[？?。]*$/u.test(text)||(input.corrected&&text==='维修进度')){
+          return {selector:'clarify'};
+        }
+        return repair.plan(input);
+      }});
   }
   return registerReads(capabilities,options);
 }

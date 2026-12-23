@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- 拆分与分类同时启用时支持[口语化双业务查询](docs/customer-read-contract.md#模型辅助双意图)：一次分类、分句核对原文编号，保留逐项鉴权与审计。
+
+- 客户查询区分明确改口和同时询问多项业务；改口不沿用已撤回的单号，默认对混问先澄清。见[多业务切换](docs/customer-read-contract.md#多业务切换)。
+- 新增[两项独立查询](docs/customer-read-contract.md#一次提问查两项默认关闭)：宿主可选开启，逐项校验会话、计时和审计，按提问顺序合并答复。
+
+- Node 和 PHP 的[查询时限](docs/customer-read-contract.md#执行保护与审计)分开配置：模型分类默认 5 秒，业务查询默认 2 秒。旧查询时限参数不再控制分类。
+
 - 新增[多业务查询切换](docs/customer-read-contract.md#多业务切换)；CRMEB 可独立启用退款与配送阶段查询，Node 示例支持发货、退款、配送和维修。
 
 - 新增宿主级[多轮查询承接](docs/customer-read-contract.md#多轮查询与上下文承接)：规则或模型追问后可补充、更换单号和刷新状态；不猜测“另一笔”，不跨登录或咨询承接。

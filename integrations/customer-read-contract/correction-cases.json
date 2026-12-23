@@ -1,0 +1,20 @@
+[
+  ["订单号 J333，不查物流了，改查退款进度。","answer","order.refund","J333"],
+  ["订单号 J333，不查物流了，改查退款","answer","order.refund","J333"],
+  ["不查物流了，改查退款","clarify","order.refund",null],
+  ["改查退款","clarify","order.refund",null],
+  ["我不是问物流，而是查订单号 B202 退款进度","answer","order.refund","B202"],
+  ["不用查物流只查退款进度","clarify","order.refund",null],
+  ["只查订单号 C303 物流状态，不查退款了","answer","order.delivery","C303"],
+  ["不查订单号 A101 物流了，改查订单号 B202 退款进度","answer","order.refund","B202"],
+  ["不查订单号 A101 物流了，改查退款进度","clarify","order.refund",null],
+  ["物流不查了，改查订单号 A101 发货了吗？","answer","order.shipping","A101"],
+  ["订单号 A101，物流和退款都查一下","clarify",null,null],
+  ["先查发货，再查退款进度","clarify",null,null],
+  ["不查物流了，改查退款和发货","clarify",null,null],
+  ["不查物流了","pass",null,null],
+  ["不查退款，改查物流，还是查退款吧","clarify",null,null],
+  ["不查物流，改查订单号 A101 和 B202 退款进度","clarify",null,null],
+  ["不查物流了，改查取消订单","clarify",null,null],
+  ["不查物流，改查退款进度","pass",null,null,false]
+]

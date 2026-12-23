@@ -8,7 +8,7 @@ const fail=code=>()=>{throw Object.assign(Error('private-error'),{cause:{code,ad
 async function verify(complete,diagnostic,timeoutMs=2000){
   const events=[];
   let reads=0;
-  const {customerRead}=serviceQueries({shipping:()=>{reads++;}},{complete,timeoutMs,audit:r=>events.push(r)});
+  const {customerRead}=serviceQueries({shipping:()=>{reads++;}},{complete,intentTimeoutMs:timeoutMs,audit:r=>events.push(r)});
   const result=await customerRead({customerID:'private-owner',content:'private-question',previousExchange:()=>null});
   assert.equal(reads,0);
   assert.equal(result.kind,'unavailable');
@@ -16,6 +16,7 @@ async function verify(complete,diagnostic,timeoutMs=2000){
   assert.equal(events[0].event,'customer_intent');
   assert.deepEqual(events[0].diagnostic,diagnostic);
   assert.doesNotMatch(JSON.stringify([events,result]),/private|SECRET/i);
+  return events[0].response;
 }
 
 test('transport codes are allowlisted, including nested connection failures',async()=>{
@@ -42,4 +43,47 @@ test('deadline reports only a single timeout, even when abort rejects fetch',asy
   await verify(model((_,{signal})=>new Promise((resolve,reject)=>{
     signal.addEventListener('abort',()=>reject(Error('private')),{once:true});
   })),{stage:'deadline',category:'timeout'},10);
+});
+
+test('HTTP 200 before a body deadline is not a completed response',async()=>{
+  const trace=await verify(model((_,{signal})=>({ok:true,status:200,body:{
+    async *[Symbol.asyncIterator](){
+      yield Buffer.from('private');
+      await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('SECRET')),{once:true}));
+    }
+  }})),{stage:'deadline',category:'timeout'},30);
+  assert.ok(Number.isInteger(trace.headers_ms));
+  assert.deepEqual(trace,{status:200,headers_ms:trace.headers_ms,body_ms:null,json_ms:null,validated_ms:null,aborted:true});
+});
+
+test('distinguish malformed JSON, schema failure and complete but invalid choice',async()=>{
+  const complete=JSON.stringify({choices:[{finish_reason:'stop',message:{content:'private-selection'}}]});
+  for(const [body,stage,count] of [['private','json',2],['{}','schema',3],[complete,'selection',4]]){
+    const trace=await verify(model(()=>new Response(body)),stage==='selection'
+      ?{stage,category:'invalid_result'}:{stage,category:'invalid_response',status:200});
+    const steps=[trace.headers_ms,trace.body_ms,trace.json_ms,trace.validated_ms];
+    assert.equal(trace.aborted,false);
+    assert.equal(trace.status,200);
+    for(const [i,ms] of steps.entries()){
+      if(i<count)assert.ok(Number.isInteger(ms)&&ms>=(steps[i-1]??0));
+      else assert.equal(ms,null);
+    }
+  }
+});
+
+test('thinking is opt-in, fixed by the host and scoped to one classifier',async()=>{
+  const config={endpoint:'https://example.invalid/chat/completions',apiKey:'test',model:'fixture'};
+  const bodies=[];
+  const send=async(_,init)=>{
+    bodies.push(JSON.parse(init.body));
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'PASS'}}]});
+  };
+  const input=[{role:'user',content:'thinking disabled'}];
+  for(const thinking of ['disabled',undefined,'enabled']){
+    await intentModel({...config,thinking},send)(input,{signal:new AbortController().signal});
+    const expected={model:'fixture',messages:input,stream:false};
+    if(thinking)expected.thinking={type:thinking};
+    assert.deepEqual(bodies.at(-1),expected);
+  }
+  for(const thinking of [false,'off',{type:'disabled'}])assert.throws(()=>intentModel({...config,thinking},send),/thinking mode/);
 });

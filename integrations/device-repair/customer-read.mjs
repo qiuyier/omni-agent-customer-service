@@ -12,8 +12,8 @@ export function sqliteRepairRead(db){
   return (customerID,number)=>read.get(customerID,number);
 }
 
-export function repairProgress({lookup,complete}){
-  return registerReads([repairCapability({lookup,enabled:true})],{complete}).customerRead;
+export function repairProgress({lookup,complete,intentTimeoutMs,readTimeoutMs}){
+  return registerReads([repairCapability({lookup,enabled:true})],{complete,intentTimeoutMs,readTimeoutMs}).customerRead;
 }
 
 export function repairCapability({lookup,enabled=false}){

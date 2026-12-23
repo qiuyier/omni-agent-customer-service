@@ -4,6 +4,16 @@ namespace OmniChat;
 
 final class IntentModel
 {
+    public static function payload(string $model,array $messages,?string $thinking=null): array
+    {
+        $body=['model'=>$model,'messages'=>$messages,'stream'=>false];
+        if ($thinking!==null && $thinking!=='') {
+            if (!in_array($thinking,['enabled','disabled'],true)) throw new \InvalidArgumentException('invalid intent thinking mode');
+            $body['thinking']=['type'=>$thinking];
+        }
+        return $body;
+    }
+
     public static function complete(array $messages,int $timeoutMs): string
     {
         $url=getenv('OMNI_INTENT_ENDPOINT');
@@ -12,13 +22,15 @@ final class IntentModel
         if (!$url || !$model || !$key || preg_match('/[\r\n]/',$key) ||
             !filter_var($url,FILTER_VALIDATE_URL) || parse_url($url,PHP_URL_SCHEME)!=='https' ||
             parse_url($url,PHP_URL_USER)!==null) throw new \RuntimeException('invalid intent model configuration');
+        $thinking=getenv('OMNI_INTENT_THINKING');
+        $payload=self::payload($model,$messages,$thinking===false?null:$thinking);
         $ch=curl_init($url);
         $body='';
         try {
             curl_setopt_array($ch,[
                 CURLOPT_POST=>true,CURLOPT_TIMEOUT_MS=>$timeoutMs,CURLOPT_FOLLOWLOCATION=>false,
                 CURLOPT_HTTPHEADER=>['Authorization: Bearer '.$key,'Content-Type: application/json'],
-                CURLOPT_POSTFIELDS=>json_encode(['model'=>$model,'messages'=>$messages,'stream'=>false],JSON_THROW_ON_ERROR),
+                CURLOPT_POSTFIELDS=>json_encode($payload,JSON_THROW_ON_ERROR),
                 CURLOPT_WRITEFUNCTION=>static function($handle,$chunk) use (&$body) {
                     if (strlen($body)+strlen($chunk)>65536) return 0;
                     $body.=$chunk;

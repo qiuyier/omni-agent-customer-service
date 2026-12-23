@@ -26,7 +26,7 @@ $customerRead = $registry['customerRead']; // 交给 Bridge
 $list = $registry['list']; // 仅服务端查看
 ~~~
 
-先匹配再执行。plan 或旧 match 只接收 content 和按需调用的 previousExchange，不提供客户身份，不得读取业务表或产生副作用；同一请求至多加载一次上轮问答，不跨客户缓存。关闭项跳过匹配。零命中返回 pass，多项命中返回 clarify，均不执行 execute 或旧 read。唯一命中才将已验证客户身份交给该项执行函数，执行结果不再转给其他项。冲突时请客户重新明确问题，不自动选第一项或组合查询。匹配函数由可信宿主编写，不是沙箱。
+先匹配再执行。plan 或旧 match 接收 content 和按需调用的 previousExchange；明确改口时 plan 还会收到 corrected=true，不提供客户身份，不得读取业务表或产生副作用；同一请求至多加载一次上轮问答，不跨客户缓存。关闭项跳过匹配。默认情况下，零命中返回 pass，多项命中返回 clarify，均不执行 execute 或旧 read。唯一命中才将已验证客户身份交给该项执行函数，执行结果不再转给其他项。冲突时请客户重新明确问题，不自动选第一项或组合查询。匹配函数由可信宿主编写，不是沙箱。
 
 旧单回调仍可直接绑定，但只有经过注册表才能获得下述执行时限和审计。CRMEB 同步更新 Bridge.php、OmniChat.php、CustomerRead.php、OrderQueries.php 和 OrderShipping.php。独立开关见[订单业务接入](customer-read.md)。
 
@@ -34,11 +34,27 @@ $list = $registry['list']; // 仅服务端查看
 
 [四业务混合验收报告](mixed-intent-acceptance.md)记录了真实分类与本地规则分别处理的样本、耗时和失败边界。
 
-结构化能力可选声明 topic，例如 `topic: ['维修进度','送修','修好']`。由宿主指定非空关键词数组，按原文子串匹配，宜选能区分业务的表达，不要把共享的“订单号”作为业务关键词。
+结构化能力可选声明 topic，例如 `topic: ['维修进度','送修','修好']`。由宿主指定非空关键词数组，按有效查询文本的子串匹配，宜选能区分业务的表达，不要把共享的“订单号”作为业务关键词。
 
+- 明确改口：先识别“不查 X 了，改查 Y”“不是 X，而是 Y”“只查 Y，不查 X”及独立的“改查 Y”。仅对已声明 topic 的业务生效。保留独立句首条件和新请求，去掉已撤回的子句；例如“订单号 J333，不查物流了，改查退款进度”只向退款 plan 提供“订单号 J333 退款进度”。历史仍保存原始消息。
+- 明确改口不使用历史单号，也不让模型补参数。单号在被否定的子句中时不继承；“不查订单号 A101 物流了，改查退款”只追问退款所需的订单号。无法由新业务 plan 安全处理时先澄清；不会申请退款。未命中明确改口规则的自然语言仍遵循下述分流。
 - 唯一启用项命中：本条不取上一个业务的上下文，先运行该项 plan；如果需要模型，只提供这一项，模型返回其他 ID 一律拒绝。未提供必要编号时重新追问。
-- 多个启用项命中：要求分别提问，不读表、不调分类器。只有停用项命中时 pass，不调用停用函数，也不让模型改选其他项。关键词没有命中则沿用普通规则、上轮承接与可选分类。关键词是路由提示，不是鉴权。
+- 多个启用项命中：默认要求分别提问，不读表、不调分类器。只有停用项命中时 pass，不调用停用函数，也不让模型改选其他项。关键词没有命中则沿用普通规则、上轮承接与可选分类。关键词是路由提示，不是鉴权。
 - 不同业务可以用同一条聊天通道，各自负责校验客户归属、选择条件和公开状态。接入新业务无需改 Go 网关。
+
+### 一次提问查两项（默认关闭）
+
+Node 在 registerReads 或下方 serviceQueries 的选项中加 `splitIntents: true`；PHP 在 CustomerRead::register 的第六个参数传 true，CRMEB 私有配置使用 `'split_intents' => true`。仍需单独启用每项能力。topic 的第一个词会作为公开标题，请选简短的客户可读名称。
+
+例如“订单号 A101 退款进度？另外维修单号 R-404 修好了吗？”按顺序返回一条签名答复：
+
+> 退款：退款正在处理中。
+>
+> 维修进度：这笔维修单已修好，可以领取。
+
+- 先处理明确改口。本地拆分只接受由标点或“和”“以及”“另外”等连接的两个独立子句，各自唯一命中不同的已启用结构化能力，且各自能用本地 plan 确认参数。绝不把前一项的单号传到后一项。“订单号 A101 发货了吗？退款进度呢？”仍要求分别提问。
+- 仅本地拆分时不调用分类模型，不读写追问上下文。两项先全部校验；参数不全、混入停用项、三项混问、缺少 checkSession 或按最长标签估算超过 1024 字节时先澄清，两项均不执行。
+- 每项执行前和合并返回前调用 checkSession，失效必须抛错，中止整条答复。各执行器仍须按当前客户核验数据归属。两项串行、独立计时和审计，默认需预留两段 2 秒的查询时间。失败项显示自己的固定不可用文案，另一项仍可正常回答；均不可用时整体为 unavailable。
 
 [Node 多业务示例](../integrations/device-repair/service-queries.mjs)：
 
@@ -52,11 +68,36 @@ await mountSupport({...options, customerRead: registry.customerRead});
 
 读取器签名为 `lookup(customerID, reference, {signal, timeoutMs})`，只返回本人可见的 `{state}` 或 null。各状态白名单见示例。省略不提供的读取器，complete 也可省略。示例只按具体单号查，必须接入自己的数据源。CRMEB 不自带维修表。
 
+### 模型辅助双意图
+
+需同时开启拆分和模型分类（Node：`splitIntents: true` 并提供 complete；CRMEB：`split_intents` 和 `intent_model_enabled` 均为 true）。升级前确认允许将客户分句及其中的单号发给已配置的模型。两个明确的本地计划仍优先，零模型请求。
+
+- 未改口且检测到两个以上含数字的编号片段时，先尝试双查。必须能切成两句；模型路径要求每句只有一个由 ASCII 字母、数字、下划线或连字符组成且含数字的编号。部分写操作、他人、否定等关键词直接拦截。无法划分不交给模型自由改写。
+- 仅当本地计划不完整时，按原顺序发送两段文本的 JSON 数组和已启用、同时声明 topic 与 intent 的候选说明。不附身份、历史、数据库结果。一次分类默认 5 秒，模型只能选 `ID1|ID2`、PASS 或 CLARIFY。后两者在双查路径均要求分别提问。格式错误、未知或重复 ID、超时返回不可用，不退回单查。
+- 模型不能覆盖明确的 topic 或已有计划。缺失的计划由对应的本地 extract 根据本句提取，两个 reference 都必须与各自原文编号一致（忽略大小写）。分类审计 selected_pair 只代表格式和候选通过，实际执行看逐项 customer_read。每次执行仍由宿主核验当前客户和记录归属。无明确关键词时模型仍可能选错业务。
+
+[双意图实测与复现](mixed-intent-acceptance.md#模型辅助双意图验收)
+
+### 分句并行分类实验（仅 Node，默认关闭）
+
+在 splitIntents 和 complete 已配置的前提下，registerReads 可传 `parallelIntents: true`，不能与 numericPairs 同开。两个本地计划齐全时零模型调用；需模型时，两句都要各自唯一命中 topic 或 pairAliases，才并行分类。每次只提供本句与已启用候选，单独计时和中止，customer_intent 的 clause 为 1 或 2，审计可能乱序。内置适配器在响应可用时仅增加白名单计数 input_tokens、output_tokens、cached_tokens。
+
+按原顺序合并选择。任一超时、拒绝、输出无效、重复业务或与本地证据冲突时两项均不查。通过全部校验后仍按原规则逐项复核会话、串行读取和合并答复；并行的是分类，不是数据库操作。当前 [实测结果](mixed-intent-acceptance.md#独立并行分类对照) 不支持将其作为默认方案。
+
+### 数字双意图实验（默认关闭）
+
+在模型辅助双意图基础上，Node 可配置 `numericPairs: true`，PHP 注册表第七个参数为 true，CRMEB 对应 `numeric_pairs`。思考开关独立控制。单意图协议不变。数字模式仅在本次模型请求内按启用候选顺序从 1 编号，仅发编号与说明。接受如 `3,2` 的两个不同编号（英文逗号、无前导零），或 PASS、CLARIFY。编号不跨请求保存，执行与审计仍用原业务 ID。
+
+数字路径要求每个分句唯一命中对应宿主的 topic 或可选 pairAliases。后者为宿主自定义的非空关键词数组（可以省略），只补充数字双问的本地匹配，不参与单意图路由。缺乏依据、匹配冲突或选择与分句不符时先澄清，两项均不执行。示例别名留在业务适配层。[对照结果与限制](mixed-intent-acceptance.md#非思考模式简短提示词与数字编号)。
+
 ## 执行保护与审计
 
 先升级网关，再升级启用查询的宿主。绑定回调后，每次提交消息会额外请求一次 POST /chat/v1/message-receipt（计入限流）。网关核验会话归属、事件与正文，返回 read_allowed。仅新会话、机器人接待中的新事件或允许重试的最新未答消息可进入匹配。已回复、被新消息取代、等待人工、人工接待或已关闭时跳过业务查询，原消息仍交网关处理。预检失败、字段缺失（含旧网关）或标识不符时拒绝本次发送，不查库。预检只是快照，并发请求仍可能重复读取，预检后也可能转人工；最终状态和答复以网关为准。
 
-注册时可用 Node `registerReads(definitions,{timeoutMs:1500,audit:row=>log(row)})` 或 PHP `CustomerRead::register($definitions,1500,$audit)`。时限为 1–10000 整数毫秒，默认 2000，仅覆盖选中的 execute 或旧 read，不包含匹配、历史、预检与发送。异常、超时或非法结果返回固定 unavailable，不自动重试。
+分类和查询各自计时，均接受 1–10000 的整数毫秒。分类默认 5000 ms，业务查询默认 2000 ms。分类超时不查库；选定能力后重新计时，execute 或旧 read 享有完整查询时限。匹配、历史、预检和发送不计入这两个时限。异常、超时或非法结果返回固定 unavailable，不自动重试。
+
+- Node：`registerReads(definitions,{intentTimeoutMs:5000,readTimeoutMs:2000,complete})`。serviceQueries 的第二个参数也支持这两个字段。旧 timeoutMs 只控制查询，不与 readTimeoutMs 同时传入。如需保留原先两阶段共用的数值，请显式设置两项。
+- PHP：`CustomerRead::register($definitions,2000,$audit,$complete,5000)`。第二个参数仍是业务查询时限，第五个参数是分类时限。CRMEB 可在私有 config.json 分别设置 `"intent_timeout_ms": 5000` 和 `"read_timeout_ms": 2000`，不填则使用默认值。启用模型仍需单独设置开关和凭据。
 
 - Node 第二参数为 {signal,timeoutMs}。到期停止等待并发出取消信号，异步驱动需主动支持取消。
 - PHP 第二参数为整数毫秒。订单样例向 MySQL 提供 MAX_EXECUTION_TIME 提示。PHP 同步调用和 Node 同步 SQLite 无法由计时器强制中止，只在返回时丢弃超时结果。应另配连接、读写及语句超时，并在目标数据库确认提示生效。
@@ -76,7 +117,7 @@ await mountSupport({...options, customerRead: registry.customerRead});
 默认关闭，独立于网关 AI 回复开关。仅当本地规则和已有追问全部未命中，且有启用并声明 intent 的结构化能力时，宿主才调用一次分类模型。**启用会把这些消息的完整正文（可能包含个人信息）及候选 ID、说明发送至配置的模型服务**，请先确认数据处理要求。不会附加登录身份、历史、业务数据、标签或数据库结构。PASS 后正常聊天仍可能另调回复模型。
 
 - 能力声明 `intent: {description, extract, prompt}`。description 为可信业务说明（最多 512 字节），同步 extract 只从本条正文提取选择条件，不查库；信息缺失或多条候选时返回 clarify。可选 prompt 给出可直接命中本地规则的完整提问示例。禁止直接执行模型生成的参数。
-- 分类器只返回单个候选 ID、PASS（普通聊天）或 CLARIFY（澄清）。未知、禁用、附加参数、模型错误和超时返回固定不可用答复，不查库。模型只做分类，可能误判；客户归属和授权始终由宿主核验。已有规则优先，不用模型覆盖规则。
+- 单意图分类器只返回单个候选 ID、PASS（普通聊天）或 CLARIFY（澄清）。未知、禁用、附加参数、模型错误和超时返回固定不可用答复，不查库。模型只做分类，可能误判；客户归属和授权始终由宿主核验。已有规则优先，不用模型覆盖规则。
 - 分类与查库分别使用注册表配置的时限，串行时需要预留两段时间。记录独立的 customer_intent 审计，只有选中合法能力时才记录 ID，不记录模型原文。PHP 自定义模型调用必须自行设置网络超时。
 - 支持自定义 complete(messages, options) 回调，返回模型文本；Node options 包含 signal 和 timeoutMs，PHP 第二参数为整数毫秒。也可以使用下面的 Chat Completions 适配器，填写完整 HTTPS 端点，密钥仅在服务端提供。
 
@@ -91,6 +132,8 @@ const registry = registerReads([repairCapability({lookup, enabled:true})], {comp
 ~~~
 
 PHP：在 [注册表](../integrations/crmeb/CustomerRead.php) 第四个参数传入 complete。CRMEB 参考实现需同步部署 [IntentModel.php](../integrations/crmeb/IntentModel.php) 和更新后的控制器、桥接及能力文件，确保 PHP 进程有 cURL 和上述三个环境变量。在私有 config.json 将至少一项业务开关和 intent_model_enabled 设为布尔 true。关闭后者即可恢复纯规则模式。
+
+分类专用思考开关（可选）：Node 的 intentModel 配置可传 `thinking: 'disabled'` 或 `'enabled'`；PHP 内置 IntentModel 读取 `OMNI_INTENT_THINKING`，取值相同。不配置时不发送 thinking 字段，不改变提供方默认行为。仅适用于支持 `thinking.type` 的 Chat Completions 接口，不影响普通聊天、其他回调或查询超时。当前[同题对照](mixed-intent-acceptance.md#分类思考模式对照)不支持默认关闭。
 
 离线测试使用虚构模型输出，验证路由与拒绝行为，不代表实际模型的语义准确率。
 
@@ -107,11 +150,11 @@ node integrations/customer-read-contract/intent-lab.mjs --allow-real-ai
 
 [10 个固定虚构问题](../integrations/customer-read-contract/intent-lab.mjs)在同一个 Node 注册表中同时提供 PHP 订单和 Node 维修能力，读取器全部为虚构实现，不访问业务库或调用回复模型。每题最多一次请求、不重试；无响应或 HTTP 401、403、429 时提前停止。只记录预期和实际分类、决策、读次数、误读、状态码与分类耗时，不输出原始模型回复。多单、缺单号、多业务应追问，普通咨询、写操作、查他人、查询不支持的物流轨迹均不应查库。
 
-为了区分识别错误与慢响应，实验设置 10 秒观察窗，不改变服务默认值。correctIntent 统计分类一致；correctEndToEnd 还要求决策、读取次数、能力和参数一致；withinDefaultAndCorrect 进一步要求分类耗时低于 2000 毫秒，是默认时限下的估计，不是实际两秒中断测试。wrongReads 统计发生非预期读取的问题数。p50、p95 为已执行样本的分类耗时（毫秒，最近秩，含失败）。未全部达标退出码为 1。
+为了区分识别错误与慢响应，实验设置 10 秒观察窗，不改变服务默认值。correctIntent 统计分类一致；correctEndToEnd 还要求决策、读取次数、能力和参数一致；withinDefaultAndCorrect 进一步要求分类耗时低于当前默认值 5000 毫秒，是默认时限下的估计，不是实际中断测试。观察窗仅覆盖分类，业务读取仍使用 2000 毫秒。wrongReads 统计发生非预期读取的问题数。p50、p95 为已执行样本的分类耗时（毫秒，最近秩，含失败）。未全部达标退出码为 1。
 
 #### deepseek-flash 首轮实测
 
-10 道固定题各请求一次，均返回 HTTP 200，无重试。分类命中 10/10，最终决策和模拟读取参数符合预期 10/10。3 次应查均只读一次，7 道不应查的题均未读取。分类耗时 P50 为 1087 ms，P95 为 1630 ms，全部低于默认 2 秒。
+10 道固定题各请求一次，均返回 HTTP 200，无重试。分类命中 10/10，最终决策和模拟读取参数符合预期 10/10。3 次应查均只读一次，7 道不应查的题均未读取。分类耗时 P50 为 1087 ms，P95 为 1630 ms，全部低于当时默认的 2 秒。
 
 | 场景 | 实际选择 | 决策 | 模拟读取次数 | 分类耗时（ms） |
 |---|---|---|---:|---:|

@@ -33,6 +33,7 @@ final class OrderShipping
         return [
             'id'=>'order.shipping','enabled'=>$enabled,'latest'=>true,
             'topic'=>['发货','寄出','寄走','发出','出库'],
+            'pairAliases'=>['交给承运方'],
             'intent'=>[
                 'description'=>'查询本人订单是否已经发货或寄出，不查快递轨迹。',
                 'prompt'=>'请说明要查哪一笔，例如“最近一笔订单发货了吗？”或“订单号 A123 发货了吗？”',

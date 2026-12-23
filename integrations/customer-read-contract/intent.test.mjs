@@ -47,7 +47,7 @@ test('model timeout aborts without lookup; no model unless opted in',async()=>{
   const request={content:'R-1 能领了不',customerID:'owner'};
   assert.equal((await registerReads([entry]).customerRead(request)).kind,'pass');
   const complete=(_,options)=>{signal=options.signal;return new Promise(()=>{});};
-  const {customerRead}=registerReads([entry],{complete,timeoutMs:10,audit:r=>rows.push(r)});
+  const {customerRead}=registerReads([entry],{complete,intentTimeoutMs:10,audit:r=>rows.push(r)});
   assert.equal((await customerRead(request)).kind,'unavailable');
   assert.equal(signal.aborted,true);
   assert.deepEqual(rows.map(r=>r.outcome),['timeout']);
