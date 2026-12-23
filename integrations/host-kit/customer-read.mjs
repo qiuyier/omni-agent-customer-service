@@ -1,3 +1,5 @@
+import {intentDiagnostic} from './intent-model.mjs';
+
 // Per-host immutable snapshot. Matchers never receive identity or credentials.
 export function registerReads(definitions,{complete=null,timeoutMs=2000,audit=row=>console.error(JSON.stringify(row))}={}){
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>10000||typeof audit!=='function')throw TypeError('invalid read policy');
@@ -195,7 +197,7 @@ async function classify(complete,candidates,content,timeoutMs,audit){
   ];
   const controller=new AbortController();
   const started=performance.now();
-  let timer,outcome='error',capability=null;
+  let timer,outcome='error',capability=null,diagnostic;
   try{
     const deadline=new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(null);},timeoutMs);});
     const raw=await Promise.race([complete(messages,{signal:controller.signal,timeoutMs}),deadline]);
@@ -206,13 +208,17 @@ async function classify(complete,candidates,content,timeoutMs,audit){
     capability=id;
     outcome='selected';
     return id;
-  }catch{
+  }catch(error){
     if(controller.signal.aborted||performance.now()-started>=timeoutMs)outcome='timeout';
+    else diagnostic=intentDiagnostic(error);
     return null;
   }finally{
     clearTimeout(timer);
     try{
       const row={event:'customer_intent',at:new Date().toISOString(),capability,outcome,elapsed_ms:Math.floor(performance.now()-started)};
+      if(outcome==='timeout')row.diagnostic={stage:'deadline',category:'timeout'};
+      else if(outcome==='invalid_result')row.diagnostic={stage:'selection',category:'invalid_result'};
+      else if(diagnostic)row.diagnostic=diagnostic;
       Promise.resolve(audit(row)).catch(()=>{});
     }catch{/* Best effort only. */}
   }
