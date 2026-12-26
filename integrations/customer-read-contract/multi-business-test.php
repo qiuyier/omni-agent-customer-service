@@ -150,3 +150,14 @@ foreach (['private.id'=>'unknown_id','"order.refund"'=>'extra_text','order.refun
     expectBusiness(!$reads && $audits[0]['selection_failure']===$reason && $audits[0]['clause']===2,'fallback category');
     expectBusiness(!preg_match('/private|order.refund|A101|B202/',json_encode($audits)),'redacted reason');
 }
+
+$config['order_refund_lookup']=true;
+$row=['refund_status'=>1,'paid'=>1,'is_cancel'=>0,'shipping_type'=>1,'status'=>1,'delivery_type'=>'express'];
+$registry=CustomerRead::register(OrderQueries::definitions($config,$lookup),1500,$audit,$model);
+$context=null;
+foreach (json_decode(file_get_contents(__DIR__.'/continuation-cases.json'),true,16,JSON_THROW_ON_ERROR) as [$text,$kind,$id,$ref]) {
+    $reads=$models=$audits=[];
+    expectBusiness($ask($text)['kind']===$kind,'continuation: '.$text);
+    expectBusiness($context===['capability'=>$id,'reference'=>$ref],'continuation context: '.$text);
+    expectBusiness(!$models && $reads===($ref===null?[]:[['owner',$ref,1500]]),'continuation reads: '.$text);
+}

@@ -9,6 +9,23 @@ function validTimeout(ms){
 
 const clarifyTopics=()=>({kind:'clarify',text:'请一次只说明一项要查询的业务，并提供对应的单号或信息。'});
 
+// Resolve only explicit references to the immediately preceding verified turn.
+// A different record is never selected by rank or by copying the old reference.
+function continuation(query,target,topics){
+  const text=query.trim().replace(/[。！？!?]+$/u,'');
+  const back=text.match(/^(?:那)?刚才(?:的|那(?:一)?(?:笔|单|个|台|件)(?:的)?)?(.*?)(?:呢|怎么样了)?$/u);
+  if(back&&target){
+    const named=back[1].trim();
+    return topics.get(target).some(w=>[w,w+'进度',w+'状态'].includes(named))?{repeat:true}:null;
+  }
+  if(target)return null;
+  if(/^(?:那)?刚才那一?(?:笔|单|个|台|件)(?:呢|怎么样了)?$/u.test(text))return {repeat:true};
+  const change=text.match(/^不是这一?(?:笔|单|个|台|件)\s*[,，;；]?\s*(?:(?:而是|是|换成|换查)\s*(.+))?$/u);
+  if(change)return {replacement:(change[1]??'').trim()};
+  if(/^(?:那|换|查|再查|帮我查)?另(?:外)?一(?:笔|单|个|台|件)(?:呢|吧)?$/u.test(text))return {};
+  return null;
+}
+
 // Only remove a clearly withdrawn clause. A shared prefix is still validated by
 // the new capability's plan; identifiers inside the old clause never survive.
 function correction(content,topics){
@@ -219,9 +236,10 @@ export function registerReads(definitions,options={}){
       latest:definition.latest===true,labels:validateLabels(definition.labels)}:{id,enabled,match,read});
   }
   if(options.semantics!==undefined)configureSemantics(options.semantics,entries,topics,pairTopics,candidates);
+  const hasFollowUp=Array.from(entries.values()).some(entry=>entry.enabled&&entry.followUp);
   async function customerRead({customerID,content,previousExchange,checkSession,rememberRead}){
     let history;
-    const previous=()=>history??=Promise.resolve().then(()=>previousExchange());
+    const previous=()=>history??=Promise.resolve().then(()=>previousExchange?.());
     let selected,params,fragment=false;
     const remember=reference=>{
       if(selected.followUp)rememberRead?.({capability:selected.id,reference});
@@ -245,7 +263,28 @@ export function registerReads(definitions,options={}){
     }
     if(splitIntents&&target&&disabledTopic)return clarifyTopics();
     if(!target&&disabledTopic)return {kind:'pass'};
-    for(const entry of entries.values()){
+    const turn=hasFollowUp&&!revised&&(!target||entries.get(target).followUp)&&!disabledTopic&&continuation(query,target,topics);
+    if(turn){
+      const context=(await previous())?.readContext;
+      const id=target??context?.capability;
+      const entry=entries.get(id);
+      if(!entry?.enabled||!entry.followUp)return {kind:'pass'};
+      selected=entry;
+      params={selector:'clarify'};
+      if(context?.capability===id){
+        if(turn.repeat&&context.reference&&(target||entry.followUp(query)==='repeat')){
+          params=validateParams({selector:'reference',reference:context.reference},false);
+        }else if(turn.replacement){
+          const next=entry.followUp(turn.replacement);
+          if(next?.selector==='reference'){
+            const candidate=validateParams(next,false);
+            if(candidate.reference.toLowerCase()!==context.reference?.toLowerCase())params=candidate;
+          }
+        }
+      }
+      if(checkSession)await checkSession();
+    }
+    for(const entry of turn?[]:entries.values()){
       if(!entry.enabled||(target&&target!==entry.id))continue;
       const input={content:query,previousExchange:target?()=>null:previous};
       if(revised)input.corrected=true;

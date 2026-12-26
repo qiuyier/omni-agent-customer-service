@@ -73,10 +73,11 @@ final class CustomerRead
             $list[] = ['id'=>$id, 'enabled'=>$enabled];
         }
         self::configureSemantics($semantics,$entries,$topics,$pairTopics,$candidates);
-        $dispatch = static function(array $request) use ($entries,$timeoutMs,$intentTimeoutMs,$audit,$complete,$candidates,$topics,$pairTopics,$splitIntents,$numericPairs): array {
+        $hasFollowUp=(bool)array_filter($entries,static fn($e)=>$e['enabled'] && isset($e['followUp']));
+        $dispatch = static function(array $request) use ($entries,$hasFollowUp,$timeoutMs,$intentTimeoutMs,$audit,$complete,$candidates,$topics,$pairTopics,$splitIntents,$numericPairs): array {
             $loaded = false;
             $history = null;
-            $fetch = $request['previousExchange'];
+            $fetch = $request['previousExchange']??static fn()=>null;
             $previous = static function() use ($fetch, &$loaded, &$history) {
                 if (!$loaded) {
                     $history = $fetch();
@@ -115,7 +116,28 @@ final class CustomerRead
                     $request['rememberRead'](['capability'=>$entry['id'],'reference'=>$reference]);
                 }
             };
-            foreach ($entries as $id=>$entry) {
+            $turn=$hasFollowUp && $revised===null && !$disabledTopic && ($target===null || isset($entries[$target]['followUp']))
+                ? self::continuation($query,$target,$topics):null;
+            if ($turn!==null) {
+                $context=$previous()['readContext']??null;
+                $id=$target??($context['capability']??null);
+                if (!isset($entries[$id]['followUp']) || !$entries[$id]['enabled']) return ['kind'=>'pass'];
+                $selected=['id'=>$id]+$entries[$id];
+                $selected['params']=['selector'=>'clarify'];
+                if (($context['capability']??null)===$id) {
+                    if (isset($turn['repeat'],$context['reference']) && ($target!==null || $selected['followUp']($query)==='repeat')) {
+                        $selected['params']=self::params(['selector'=>'reference','reference'=>$context['reference']],false);
+                    } elseif (($turn['replacement']??'')!=='') {
+                        $next=$selected['followUp']($turn['replacement']);
+                        if (($next['selector']??null)==='reference') {
+                            $candidate=self::params($next,false);
+                            if (strcasecmp($candidate['reference'],$context['reference']??'')!==0) $selected['params']=$candidate;
+                        }
+                    }
+                }
+                if (isset($request['checkSession'])) $request['checkSession']();
+            }
+            foreach ($turn===null?$entries:[] as $id=>$entry) {
                 if (!$entry['enabled'] || ($target!==null && $target!==$id)) continue;
                 if (isset($entry['plan'])) {
                     $params = $entry['plan']($input);
@@ -244,6 +266,24 @@ final class CustomerRead
                 return $matched?['selector'=>'clarify']:null;
             };
         }
+    }
+
+    // A named repeat is valid only for the same verified capability.
+    private static function continuation(string $query,?string $target,array $topics): ?array
+    {
+        $text=preg_replace('/[。！？!?]+$/u','',trim($query));
+        if ($target!==null) {
+            if (!preg_match('/^(?:那)?刚才(?:的|那(?:一)?(?:笔|单|个|台|件)(?:的)?)?(.*?)(?:呢|怎么样了)?$/uD',$text,$m)) return null;
+            foreach ($topics[$target] as $word) {
+                if (in_array(trim($m[1]),[$word,$word.'进度',$word.'状态'],true)) return ['repeat'=>true];
+            }
+            return null;
+        }
+        if (preg_match('/^(?:那)?刚才那一?(?:笔|单|个|台|件)(?:呢|怎么样了)?$/uD',$text)) return ['repeat'=>true];
+        if (preg_match('/^不是这一?(?:笔|单|个|台|件)\s*[,，;；]?\s*(?:(?:而是|是|换成|换查)\s*(.+))?$/uD',$text,$m)) {
+            return ['replacement'=>trim($m[1]??'')];
+        }
+        return preg_match('/^(?:那|换|查|再查|帮我查)?另(?:外)?一(?:笔|单|个|台|件)(?:呢|吧)?$/uD',$text)?[]:null;
     }
 
     private const CLARIFY_TOPICS=['kind'=>'clarify','text'=>'请一次只说明一项要查询的业务，并提供对应的单号或信息。'];

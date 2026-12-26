@@ -1,0 +1,20 @@
+[
+  ["刚才那个退款呢？","clarify","order.refund",null],
+  ["订单号 A101","answer","order.refund","A101"],
+  ["刚才那个退款呢？","answer","order.refund","A101"],
+  ["不是这笔，是另外一个","clarify","order.refund",null],
+  ["再查一下","clarify","order.refund",null],
+  ["B202","answer","order.refund","B202"],
+  ["不是这笔，是 C303","answer","order.refund","C303"],
+  ["刚才那笔呢？","answer","order.refund","C303"],
+  ["不是这笔，是 c303","clarify","order.refund",null],
+  ["D404","answer","order.refund","D404"],
+  ["那另一笔呢？","clarify","order.refund",null],
+  ["刚才那个退款呢","clarify","order.refund",null],
+  ["E505","answer","order.refund","E505"],
+  ["刚才那个物流呢","clarify","order.delivery",null],
+  ["F606","answer","order.delivery","F606"],
+  ["不是这笔，是 G707 或 H808","clarify","order.delivery",null],
+  ["J909","answer","order.delivery","J909"],
+  ["刚才那台呢？","clarify","order.delivery",null]
+]

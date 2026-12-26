@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {serviceQueries} from './service-queries.mjs';
@@ -157,4 +158,49 @@ test('two services share one signed reply, never a customer or replayed lookup',
   assert.deepEqual(await replies(b),['退款：没有找到你可查看的订单记录。\n维修进度：没有找到你可查看的维修单。']);
   await call('/chat/v1/messages',{...a,body:{event_id:'pair-2',content:'再查一下'}});
   assert.deepEqual(reads,[[a.id,'A101'],[a.id,'R-404'],[b.id,'A101'],[b.id,'R-404']]);
+});
+
+test('verified follow-ups keep only the requested record and never borrow another login',async t=>{
+  const reads=[],models=[];
+  const lookup=(id,state)=>(owner,no)=>{reads.push([owner,id,no]);return {state};};
+  const {customerRead}=serviceQueries({
+    refund:lookup('order.refund','processing'),delivery:lookup('order.delivery','sent'),repair:lookup('repair','ready')
+  },{audit:()=>{},complete:m=>{models.push(m);return 'order.refund';}});
+  const {call,a,b}=await openLab(t,customerRead);
+  let n=0;
+  async function send(user,content){
+    await call('/chat/v1/messages',{...user,body:{event_id:'turn-'+(++n),content}});
+  }
+  await send(a,'订单号 A101 退款进度');
+  await send(b,'刚才那个退款呢？');
+  await send(a,'刚才那个退款呢？');
+  await send(a,'不是这笔，是另外一个');
+  await send(a,'再查一下');
+  assert.deepEqual(reads.splice(0),[[a.id,'order.refund','A101'],[a.id,'order.refund','A101']]);
+  await send(b,'维修单 R-123 进度');
+  await send(b,'刚才那台呢？');
+  await send(b,'不是这台，是另外一台');
+  await send(b,'再查一下');
+  assert.deepEqual(reads,[[b.id,'repair','R-123'],[b.id,'repair','R-123']]);
+  assert.equal(models.length,0);
+});
+
+test('continuation contract verifies each capability, reference and lookup',async()=>{
+  const reads=[],models=[];
+  const lookup=(id,state)=>(owner,no)=>{reads.push([owner,id,no]);return {state};};
+  const {customerRead}=serviceQueries({
+    refund:lookup('order.refund','processing'),delivery:lookup('order.delivery','sent')
+  },{audit:()=>{},complete:m=>{models.push(m);return 'order.refund';}});
+  let context=null;
+  const cases=JSON.parse(readFileSync(new URL('../customer-read-contract/continuation-cases.json',import.meta.url),'utf8'));
+  for(const [text,kind,id,ref] of cases){
+    const previous=context;
+    context=null;
+    const result=await customerRead({customerID:'owner',content:text,previousExchange:()=>({readContext:previous}),
+      rememberRead:value=>{context=value;}});
+    assert.equal(result.kind,kind,text);
+    assert.deepEqual(context,{capability:id,reference:ref},text);
+    assert.deepEqual(reads.splice(0),ref?[['owner',id,ref]]:[],text);
+    assert.equal(models.length,0,text);
+  }
 });
