@@ -11,16 +11,93 @@ async function openLab(t,customerRead){
   t.after(()=>lab.close());await lab.attach();
   async function call(path,{body,cookie,token,status=200}={}){
     const r=await fetch(lab.origin+path,{method:body===undefined?'GET':'POST',headers:{Origin:lab.origin,'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{}),...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});
-    assert.equal(r.status,status,path);return {data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]};
+    assert.equal(r.status,status,path);return {data:r.status===204?null:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]};
   }
   async function customer(account){
     const {cookie}=await call('/auth/customer/login',{body:{account,password:lab.accounts.find(a=>a.handle===account).passphrase}});
     const {data}=await call('/host/chat-session',{body:{},cookie});
-    return {cookie,token:data.access_token,id:data.user.id};
+    return {cookie,token:data.access_token,id:data.user.id,conversation:data.conversation_id};
   }
   const a=await customer('lin'),b=await customer('zhou');
-  return {call,a,b};
+  const staff=()=>call('/auth/staff/login',{body:{account:'staff',password:lab.accounts.find(x=>x.handle==='staff').passphrase}});
+  return {call,a,b,customer,staff};
 }
+
+async function interruptionLab(t){
+  const reads=[],models=[];
+  const {customerRead}=serviceQueries({
+    refund:(owner,no)=>{reads.push([owner,no]);return {state:'processing'};}
+  },{audit:()=>{},complete:messages=>{models.push(messages[1].content);return 'PASS';}});
+  const lab=await openLab(t,customerRead);
+  let n=0;
+  async function send(user,content,reference){
+    const {data}=await lab.call('/chat/v1/messages',{...user,body:{event_id:'break-'+(++n),content}});
+    assert.deepEqual(reads.splice(0),reference?[[user.id,reference]]:[],content);
+    return data;
+  }
+  async function resume(user){
+    const sent=await send(user,'刚才那个退款呢？');
+    const history=(await lab.call('/chat/v1/messages',user)).data.messages;
+    assert.match(history.find(m=>m.id===sent.reply_message_id)?.content,/请提供要查询退款进度的订单号/);
+    await send(user,'B202','B202');
+  }
+  return {...lab,models,send,resume};
+}
+
+test('topic changes and same-account re-login both invalidate the previous lookup',async t=>{
+  const {a,b,customer,send,call,resume,models}=await interruptionLab(t);
+  await send(a,'订单号 A101 退款进度','A101');
+  await send(a,'周六门店营业吗？');
+  await resume(a);
+  assert.deepEqual(models,['周六门店营业吗？']);
+
+  await send(b,'订单号 C303 退款进度','C303');
+  await call('/auth/customer/logout',{cookie:b.cookie,body:{},status:204});
+  const next=await customer('zhou');
+  assert.equal(next.id,b.id);
+  assert.equal(next.conversation,b.conversation);
+  assert.ok(next.token!==b.token);
+  await call('/chat/v1/messages',{cookie:next.cookie,token:b.token,status:401});
+  await resume(next);
+  assert.deepEqual(models,['周六门店营业吗？']);
+});
+
+test('a verified reference expires at five minutes even while chat is still valid',async t=>{
+  // Freeze only this test process. The Go gateway mints its token later in real time.
+  let clock=Date.now()-1000;
+  t.mock.method(Date,'now',()=>clock);
+  const {a,b,send,resume,models}=await interruptionLab(t);
+  await send(a,'订单号 A101 退款进度','A101');
+  await send(b,'订单号 C303 退款进度','C303');
+  clock+=299999;
+  await send(a,'刚才那个退款呢？','A101');
+  clock++;
+  await resume(b);
+  assert.deepEqual(models,[]);
+});
+
+test('waiting, human service and a new consultation cannot reuse a bot lookup',async t=>{
+  const {a,send,call,staff,resume,models}=await interruptionLab(t);
+  await send(a,'订单号 A101 退款进度','A101');
+  const {data:waiting}=await call('/chat/v1/handoff',{...a,body:{}});
+  assert.equal(waiting.status,'waiting_human');
+  assert.ok(!(await send(a,'再查一下')).reply_message_id);
+  const {cookie}=await staff();
+  const action=async(action,extra={})=>(await call('/desk/action',{cookie,body:{
+    action,expected_agent_id:'staff-1',conversation_id:a.conversation,...extra
+  }})).data;
+  const queued=await action('history');
+  assert.equal((await action('claim',{revision:queued.revision})).status,'human_active');
+  assert.ok(!(await send(a,'刚才那个退款呢？')).reply_message_id);
+  await action('reply',{event_id:'staff-answer',content:'已为您核实。'});
+  await action('close',{revision:(await action('history')).revision});
+  await call('/chat/v1/consultations',{...a,body:{}});
+  const {data:next}=await call('/host/chat-session',{cookie:a.cookie,body:{}});
+  assert.notEqual(next.conversation_id,a.conversation);
+  await call('/chat/v1/messages',{...a,status:401});
+  await resume({...a,token:next.access_token});
+  assert.deepEqual(models,[]);
+});
 
 test('two native customer logins query only their own SQLite repair records through the real gateway',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
