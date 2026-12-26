@@ -1,0 +1,39 @@
+{
+  "order.refund": {
+    "aliases": [
+      "钱退回",
+      "退回的款项"
+    ],
+    "questions": [
+      "我的钱退回来了吗",
+      "订单号 {ref} 的钱退回来了没",
+      "订单号 {ref} 钱退回来了没",
+      "订单号 {ref} 退回的款项到哪一步了"
+    ]
+  },
+  "order.delivery": {
+    "aliases": [
+      "派送"
+    ],
+    "questions": [
+      "订单号 {ref} 东西到派送环节了吗"
+    ]
+  },
+  "repair.progress": {
+    "aliases": [
+      "检修"
+    ],
+    "questions": [
+      "我拿去检修的 {ref} 能取了吗",
+      "我送去检修的 {ref} 可以领了没"
+    ]
+  },
+  "order.shipping": {
+    "aliases": [
+      "交给承运方"
+    ],
+    "questions": [
+      "订单号 {ref} 仓库把货交给承运方了吗"
+    ]
+  }
+}

@@ -30,6 +30,24 @@ $list = $registry['list']; // 仅服务端查看
 
 旧单回调仍可直接绑定，但只有经过注册表才能获得下述执行时限和审计。CRMEB 同步更新 Bridge.php、OmniChat.php、CustomerRead.php、OrderQueries.php 和 OrderShipping.php。独立开关见[订单业务接入](customer-read.md)。
 
+## 宿主语义配置
+
+为已注册的结构化能力补充口语别名和典型问法，不用修改网关。Node 将下列对象作为 `registerReads(definitions, {semantics})` 或 `serviceQueries(lookups, {semantics, splitIntents: true})` 的 semantics；PHP 将关联数组作为 CustomerRead::register 第八个参数，CRMEB 私有配置键为 `read_semantics`。按宿主实际能力选取条目；不要把维修条目复制到未注册维修能力的宿主。配置不会开启能力或模型，缺省保持原行为。
+
+~~~json
+{
+  "order.refund": {
+    "aliases": ["钱退回", "退回的款项"],
+    "questions": ["我的钱退回来了吗", "订单号 {ref} 退回的款项到哪一步了"]
+  }
+}
+~~~
+
+- 每项必须已有 topic。aliases 是附加的路由关键词，可用于单句和双句，不会凭别名直接查表。跨业务别名与已知词相同或互相包含时拒绝注册；请改用更具体的短语。未知能力、未知字段及模板冲突也会拒绝注册。仅从可信服务端配置读取，变更后重新注册。
+- 原 plan 优先，仅在返回 null 时尝试 questions。完整匹配原文，忽略首尾空白和末尾常见问句标点，不执行正则。每项最长 512 字节，固定部分必须包含本业务关键词或别名，不可同时指向其他业务。
+- 不含占位符的问法只触发本业务追问。唯一允许的占位符为一个 `{ref}`；需提供本地 intent.extract，但无需 complete 或模型密钥。原文编号须为 1–128 位字母、数字、下划线或连字符，且与宿主提取值一致（忽略大小写）；缺失、多个编号或提取冲突先澄清。模板本身不能提供客户身份或查询条件。只配置只读问法。
+- [跨业务配置示例](../integrations/customer-read-contract/semantics.example.json) 与 [离线用例](../integrations/customer-read-contract/semantics.test.mjs)：运行 `node --test integrations/customer-read-contract/semantics.test.mjs`。示例覆盖退款、发货、配送和维修。对既有五道双问配置对应表达后，离线执行无需分类请求；这是已配置问法的回归，不是未见问题的准确率测量。
+
 ## 多业务切换
 
 [四业务混合验收报告](mixed-intent-acceptance.md)记录了真实分类与本地规则分别处理的样本、耗时和失败边界。
@@ -72,10 +90,10 @@ await mountSupport({...options, customerRead: registry.customerRead});
 
 需同时开启拆分和模型分类（Node：`splitIntents: true` 并提供 complete；CRMEB：`split_intents` 和 `intent_model_enabled` 均为 true）。升级前确认允许将客户分句及其中的单号发给已配置的模型。两个明确的本地计划仍优先，零模型请求。
 
-- 未改口且检测到两个以上含数字的编号片段时，先尝试双查。必须能切成两句；模型路径要求每句只有一个由 ASCII 字母、数字、下划线或连字符组成且含数字的编号。部分写操作、他人、否定等关键词直接拦截。无法划分不交给模型自由改写。
+- 未改口且检测到两个以上含数字的编号片段时，先尝试双查。必须能切成两句；模型路径要求每句只有一个由 ASCII 字母、数字、下划线或连字符组成且含数字的编号。部分写操作、他人、否定等关键词直接拦截。所有双句路径要求每句唯一命中宿主 topic 或 pairAliases，两句必须对应不同且已启用的能力。模型必须按原顺序与本地证据一致；不匹配时整题澄清，零读取。无法划分不交给模型自由改写。
 - 只有一句无法确定时，按单意图协议只发送这一句。例如“订单号 A101 发货了吗？订单号 B202 的钱退回来了没？”本地已确定发货，只发送第二句。候选排除已确定的能力；待分类句有明确 topic 时仅保留对应候选。已确定的能力不必配置 intent。模型仅返回一个能力 ID、PASS 或 CLARIFY。两个实验开关也遵守此规则。
 - 两句都无法确定时，默认仍按顺序发送两段文本的 JSON 数组，接受 `ID1|ID2`、PASS 或 CLARIFY。只提供启用且声明 topic 与 intent 的候选，不附身份、历史或查询结果。每次分类默认 5 秒。PASS 或 CLARIFY 要求分别提问；分类失败或超时不执行任何查询，包括已确定的那一项。
-- 模型不能覆盖明确的 topic 或已有计划。缺失的计划由对应的本地 extract 根据本句提取，两个 reference 都必须与各自原文编号一致（忽略大小写）。分类审计 selected_pair 只代表格式和候选通过，实际执行看逐项 customer_read。每次执行仍由宿主核验当前客户和记录归属。无明确关键词时模型仍可能选错业务。
+- 模型不能覆盖明确的 topic 或已有计划。缺失的计划由对应的本地 extract 根据本句提取，两个 reference 都必须与各自原文编号一致（忽略大小写）。分类审计 selected_pair 只代表格式和候选通过，实际执行看逐项 customer_read。每次执行仍由宿主核验当前客户和记录归属。缺少本地证据时请在宿主补充有区分度的别名，不依赖模型猜测。单句输出无效时审计 selection_failure 仅保留 non_text、empty、multiple_values、unknown_id、extra_text 或 invalid_format，不记录原文，不从多余文本猜取 ID。
 
 [双意图实测与复现](mixed-intent-acceptance.md#模型辅助双意图验收)
 
@@ -89,7 +107,7 @@ await mountSupport({...options, customerRead: registry.customerRead});
 
 在模型辅助双意图基础上，Node 可配置 `numericPairs: true`，PHP 注册表第七个参数为 true，CRMEB 对应 `numeric_pairs`。思考开关独立控制。单意图协议不变。数字模式仅在本次模型请求内按启用候选顺序从 1 编号，仅发编号与说明。接受如 `3,2` 的两个不同编号（英文逗号、无前导零），或 PASS、CLARIFY。编号不跨请求保存，执行与审计仍用原业务 ID。
 
-数字路径要求每个分句唯一命中对应宿主的 topic 或可选 pairAliases。后者为宿主自定义的非空关键词数组（可以省略），只补充数字双问的本地匹配，不参与单意图路由。缺乏依据、匹配冲突或选择与分句不符时先澄清，两项均不执行。示例别名留在业务适配层。[对照结果与限制](mixed-intent-acceptance.md#非思考模式简短提示词与数字编号)。
+数字路径要求每个分句唯一命中对应宿主的 topic 或可选 pairAliases。后者为宿主自定义的非空关键词数组（可以省略），补充所有双问的本地匹配，不参与单意图路由。缺乏依据、匹配冲突或选择与分句不符时先澄清，两项均不执行。示例别名留在业务适配层。[对照结果与限制](mixed-intent-acceptance.md#非思考模式简短提示词与数字编号)。
 
 ## 执行保护与审计
 

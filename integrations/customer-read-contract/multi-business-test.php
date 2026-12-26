@@ -135,3 +135,18 @@ foreach (['order.refund'=>'answer','order.shipping'=>'unavailable','PASS'=>'clar
         expectBusiness(array_column($reads,1)===($kind==='answer'?$expected:[]),'fallback order');
     }
 }
+
+$config['order_shipping_lookup']=true;
+foreach (['order.refund|order.shipping','order.shipping|order.delivery','order.delivery|order.refund'] as $wrong) {
+    $reads=$audits=[];
+    $pair=CustomerRead::register(OrderQueries::definitions($config,$lookup),2000,$audit,static fn()=>$wrong,5000,true);
+    $decision=$pair['customerRead'](['content'=>'订单号 A101 仓库把货交给承运方了吗？订单号 B202 钱退回来了没？']+$request);
+    expectBusiness($decision['kind']==='clarify' && !$reads && count($audits)===1,'reject business mismatch');
+}
+foreach (['private.id'=>'unknown_id','"order.refund"'=>'extra_text','order.refund|other'=>'multiple_values'] as $wrong=>$reason) {
+    $reads=$audits=[];
+    $pair=CustomerRead::register(OrderQueries::definitions($config,$lookup),2000,$audit,static fn()=>$wrong,5000,true);
+    $decision=$pair['customerRead'](['content'=>'订单号 A101 发货了吗？订单号 B202 钱退回来了没？']+$request);
+    expectBusiness(!$reads && $audits[0]['selection_failure']===$reason && $audits[0]['clause']===2,'fallback category');
+    expectBusiness(!preg_match('/private|order.refund|A101|B202/',json_encode($audits)),'redacted reason');
+}

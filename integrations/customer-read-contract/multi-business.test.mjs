@@ -151,7 +151,7 @@ test('pair extractor cannot substitute the other clause reference',async()=>{
     intent:{description:id,extract:()=>({selector:'reference',reference:'A101'})},
     labels:{not_found:'-',clarify:'?',unavailable:'!'},execute:()=>reads.push(id)}));
   const registry=registerReads(defs,{splitIntents:true,complete:()=> 'first|second',audit:()=>{}});
-  const result=await registry.customerRead({customerID:'owner',checkSession:()=>{},content:'A101 如何了？B202 现在呢？'});
+  const result=await registry.customerRead({customerID:'owner',checkSession:()=>{},content:'first A101 如何了？second B202 现在呢？'});
   assert.equal(result.kind,'clarify');
   assert.deepEqual(reads,[]);
 });
@@ -239,4 +239,46 @@ test('local plan needs no intent metadata and waits for successful fallback and 
   assert.deepEqual(calls,[]);
   assert.equal((await ask('remote')).kind,'answer');
   assert.deepEqual(calls,['A1','B2']);
+});
+
+test('default pair enforces both host aliases before any read, including reversed and unrelated IDs',async()=>{
+  const ids=['order.shipping','order.refund','order.delivery','repair.progress'];
+  const reads=[],calls=[];
+  const lookup=state=>(owner,no)=>{reads.push([state,no]);return {state};};
+  let choice;
+  const {customerRead}=serviceQueries({shipping:lookup('pending'),refund:lookup('processing'),
+    delivery:lookup('sent'),repair:lookup('ready')},{splitIntents:true,audit:()=>{},
+    complete:()=>{calls.push(choice);return choice;}});
+  const ask=content=>customerRead({content,customerID:'fixture',checkSession:()=>{}});
+  for(const a of ids)for(const b of ids){
+    choice=a+'|'+b;
+    const result=await ask('我送去检修的 R-404 可以领了没？还有订单号 A101 仓库把货交给承运方了吗？');
+    if(choice==='repair.progress|order.shipping'){
+      assert.equal(result.kind,'answer');
+      assert.deepEqual(reads.splice(0),[['ready','R-404'],['pending','A101']]);
+    }else{
+      assert.notEqual(result.kind,'answer');
+      assert.deepEqual(reads,[]);
+    }
+  }
+  for(const text of ['编号 R-404 如何？订单号 A101 发货了吗','检修和派送 R-404？订单号 A101 发货了吗']){
+    assert.equal((await ask(text)).kind,'clarify');
+  }
+  assert.equal(calls.length,16);
+});
+
+test('fallback records only a fixed rejection category, never salvages an ID from text',async()=>{
+  const reads=[],events=[];
+  for(const [choice,reason] of [[null,'non_text'],['','empty'],['private.id','unknown_id'],
+    ['order.refund|private','multiple_values'],['"order.refund"','extra_text'],['秘密！','invalid_format']]){
+    const {customerRead}=serviceQueries({shipping:()=>reads.push(1),refund:()=>reads.push(2)},
+      {splitIntents:true,audit:e=>events.push(e),complete:()=>choice});
+    const reply=await customerRead({content:'订单号 A101 发货了吗？订单号 B202 钱退回来了没？',
+      customerID:'private',checkSession:()=>{}});
+    assert.equal(reply.kind,'unavailable');
+    assert.equal(events.at(-1).selection_failure,reason);
+    assert.equal(events.at(-1).clause,2);
+  }
+  assert.deepEqual(reads,[]);
+  assert.doesNotMatch(JSON.stringify(events),/秘密|private|A101|B202|order.refund/);
 });

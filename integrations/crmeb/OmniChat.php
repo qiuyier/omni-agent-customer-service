@@ -65,7 +65,8 @@ final class OmniChat
                 null,$complete,
                 $config['intent_timeout_ms']??\OmniChat\CustomerRead::DEFAULT_INTENT_TIMEOUT_MS,
                 ($config['split_intents']??false)===true,
-                ($config['numeric_pairs']??false)===true
+                ($config['numeric_pairs']??false)===true,
+                $config['read_semantics']??[]
             );
             $customerRead = $registry['customerRead'];
         }

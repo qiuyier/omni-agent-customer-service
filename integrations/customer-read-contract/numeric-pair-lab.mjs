@@ -62,7 +62,7 @@ outer:for(const [i,[id,content,expected,kind,first,a,second,b]] of cases.entries
     events.sort((a,b)=>a.clause-b.clause);
     const match=JSON.stringify(reads)===JSON.stringify([[first,a,'fixture'],[second,b,'fixture']]);
     const row={id,experiment,calls,correct:match&&result.kind===kind,wrongRead:reads.length>0&&!match,
-      ms:Math.floor(end-start),results:events.map(e=>({outcome:e.outcome,response:e.response,diagnostic:e.diagnostic}))};
+      ms:Math.floor(end-start),results:events.map(e=>({outcome:e.outcome,response:e.response,selectionFailure:e.selection_failure,diagnostic:e.diagnostic}))};
     console.log(JSON.stringify(row));
     rows.push(row);
     if(live&&events.some(e=>!e.response?.status||[400,401,403,422,429].includes(e.response.status)))break outer;
