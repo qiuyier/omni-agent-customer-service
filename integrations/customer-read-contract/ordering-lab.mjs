@@ -11,7 +11,7 @@ const labels={A101:'退款正在处理中。',B202:'订单显示已退款。',C3
 const cases=[
   {name:'serial control',serial:true,text:second,expected:'B202'},
   {name:'explicit replacement',text:second,expected:'B202'},
-  {name:'first-turn correction',cold:true,text:'不是这笔，是 B202',expected:'B202'},
+  {name:'first-turn correction',text:'不是这笔，是 B202',expected:'B202'},
   {name:'correction with prior context',seed:true,text:'不是这笔，是 B202',expected:'B202'},
   {name:'withdrawal with prior context',seed:true,text:'不是这笔，是另外一个',expected:null},
   {name:'other customer',other:true,text:second,expected:'A101'}
@@ -85,15 +85,17 @@ for(const scenario of cases)test(scenario.name,{timeout:20000},async t=>{
     fast=send(b,'second',scenario.text);
     // Bound the gate so a serializing host can still finish both requests.
     let timer;
-    try{await Promise.race([fast,new Promise(resolve=>{timer=setTimeout(resolve,2000);})]);}
+    try{
+      await Promise.race([fast,new Promise(resolve=>{timer=setTimeout(resolve,scenario.other?2000:250);})]);
+      assert.equal(completed.includes('second'),!!scenario.other,'completion while first lookup is blocked');
+    }
     finally{clearTimeout(timer);release.resolve();}
   }
   const [one,two]=await Promise.all([slow,fast]);
   assert.equal(await reply(one),labels.A101);
   const secondReply=await reply(two);
-  // Without prior context, asking for clarification is also safe.
-  const expected=scenario.cold&&reads.length===1?null:scenario.expected;
-  if(!scenario.cold||expected)assert.equal(secondReply,expected?labels.B202:prompt);
+  const expected=scenario.expected;
+  assert.equal(secondReply,expected?labels.B202:prompt);
   const initial=reads.splice(0);
   assert.deepEqual(initial,expected?[[a.id,'A101'],[b.id,'B202']]:[[a.id,'A101']]);
   const saved=(await history(a)).filter(m=>m.role==='customer').map(m=>m.content);
@@ -101,8 +103,9 @@ for(const scenario of cases)test(scenario.name,{timeout:20000},async t=>{
   t.diagnostic(JSON.stringify({completed,saved,linked:true,secondReply,initial:initial.map(r=>r[1]),follow,refs:reads.map(r=>r[1])}));
   assert.deepEqual(reads.splice(0),expected?[[a.id,expected]]:[],'follow-up lookup');
   assert.equal(follow,labels[expected]??prompt);
-  if(scenario.cold&&!expected)assert.equal(secondReply,prompt);
+  assert.deepEqual(saved,scenario.other?[first]:[...(scenario.seed?['订单号 C303 退款进度']:[]),first,scenario.text]);
   if(scenario.other){
+    assert.deepEqual(completed.slice(0,2),['second','first'],'independent customer must finish before release');
     assert.equal(await reply(await send(b,'follow-b',repeat)),labels.B202);
     assert.deepEqual(reads,[[b.id,'B202']]);
   }

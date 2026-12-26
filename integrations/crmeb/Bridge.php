@@ -26,6 +26,7 @@ final class Bridge
     /** Returns [HTTP status, JSON object]. No upstream diagnostic or credential errors escape. */
     public function handle(string $method, string $action, array $headers, string $body, string $query = ''): array
     {
+        $leaveSend=null;
         try {
             if (($this->config['enabled'] ?? false) !== true) return $this->error(404);
             $origin = $this->config['origin'] ?? '';
@@ -68,6 +69,9 @@ final class Bridge
             if (!$this->bound($binding, $uid, $token)) return $this->error(401);
             $pendingRead=null;
             if ($action === 'messages' && $method === 'POST' && $this->customerRead !== null) {
+                $leaveSend=$this->enterSend($binding['session']['conversation_id']);
+                if ($leaveSend===null) return $this->error(429);
+                if ($this->user($login)!==$uid || !$this->bound(($this->get)($key),$uid,$token)) return $this->error(401);
                 [$status,$receipt]=$this->send('POST','/chat/v1/message-receipt',$token,$input);
                 if ($this->user($login)!==$uid || !$this->bound(($this->get)($key),$uid,$token)) return $this->error(401);
                 if ($status!==200) {
@@ -131,7 +135,71 @@ final class Bridge
             return $this->error(400);
         } catch (\Throwable $e) {
             return $this->error(503);
+        } finally {
+            if ($leaveSend!==null) $leaveSend();
         }
+    }
+
+    // PHP workers share a private local lock directory. Under a short admission
+    // lock, claim a ticket and snapshot ALL older tickets for this conversation.
+    // Waiting on all predecessors also handles a queued worker exiting early.
+    private function enterSend(string $conversation): ?callable
+    {
+        $dir=$this->config['lock_dir']??'';
+        if ($dir==='' || (!is_dir($dir) && !mkdir($dir,0700,true) && !is_dir($dir))) {
+            throw new \RuntimeException('missing send lock directory');
+        }
+        $guard=fopen($dir.'/send.lock','c');
+        if (!$guard || !flock($guard,LOCK_EX)) throw new \RuntimeException('send admission failed');
+        $prefix=$dir.'/send-'.hash('sha256',$conversation).'-';
+        $prior=[];
+        $free=null;
+        try {
+            clearstatcache();
+            for ($i=0;$i<8;$i++) {
+                $path=$prefix.$i.'.lock';
+                if (!is_file($path)) {
+                    $free=$free??$path;
+                    continue;
+                }
+                $file=fopen($path,'r');
+                if (!$file) throw new \RuntimeException('ticket unavailable');
+                if (flock($file,LOCK_SH|LOCK_NB,$busy)) {
+                    // No owner: a previous worker exited without cleanup.
+                    fclose($file);
+                    $free=$free??$path;
+                } elseif ($busy) {
+                    $prior[]=$file;
+                } else {
+                    throw new \RuntimeException('ticket check failed');
+                }
+            }
+            if ($free===null) return null;
+            $ticket=fopen($free,'c');
+            if (!$ticket || !flock($ticket,LOCK_EX|LOCK_NB)) throw new \RuntimeException('ticket unavailable');
+        } finally {
+            flock($guard,LOCK_UN);
+        }
+        $leave=static function() use ($ticket,$free,$guard) {
+            if (flock($guard,LOCK_EX)) {
+                unlink($free);
+                flock($guard,LOCK_UN);
+            }
+            fclose($ticket);
+            fclose($guard);
+        };
+        $until=hrtime(true)+15000000000;
+        foreach ($prior as $file) {
+            while (!flock($file,LOCK_SH|LOCK_NB,$busy)) {
+                if (!$busy || hrtime(true)>=$until) {
+                    $leave();
+                    return null;
+                }
+                usleep(10000);
+            }
+            fclose($file);
+        }
+        return $leave;
     }
 
     private function user(string $token): ?string

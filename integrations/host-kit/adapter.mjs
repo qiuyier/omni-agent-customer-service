@@ -46,6 +46,24 @@ export async function startAdapter({gatewayOrigin,hostSecret,now=Date.now,storag
   if(upstream.protocol!=='http:'||upstream.hostname!=='127.0.0.1'||!upstream.port||upstream.pathname!=='/'||upstream.search||upstream.hash||upstream.username||upstream.password)throw Error('private loopback gateway required');
   if(!/^[A-Za-z0-9_-]{32,128}$/.test(hostSecret)||hostSecret.startsWith('chat_'))throw Error('independent host credential required');
   const sessions=new Map();let origin,active=0,loginIssues=0,loginWindow=now();
+  // Order validated sends, not lookup completion times. Only the gate is
+  // shared: login state and the saved reference stay private to each session.
+  const sends=new Map();
+  async function enterSend(conversation){
+    const queue=sends.get(conversation)??{size:0,tail:null};
+    // Leave capacity for other customers, history, handoff and logout.
+    if(queue.size>=8)throw failure(429,'busy');
+    const previous=queue.tail;
+    let release;
+    queue.tail=new Promise(resolve=>{release=resolve;});
+    queue.size++;
+    sends.set(conversation,queue);
+    if(previous)await previous;
+    return ()=>{
+      if(--queue.size===0)sends.delete(conversation);
+      release();
+    };
+  }
   const respond=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(data===undefined?'':JSON.stringify(data));};
   async function loginSession(req) {
     for(const [key,s] of sessions)if(s.expires<=now())sessions.delete(key);
@@ -92,6 +110,7 @@ export async function startAdapter({gatewayOrigin,hostSecret,now=Date.now,storag
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if(active>=16){respond(res,429,{code:'busy'});return;}active++;
+    let leaveSend;
     try {
       const count=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
       if(req.headers.host!==new URL(origin).host||count('host')!==1||req.headers['sec-fetch-site']==='cross-site'||count('origin')>1||(req.headers.origin&&req.headers.origin!==origin))throw failure(403,'request_not_allowed');
@@ -197,6 +216,9 @@ export async function startAdapter({gatewayOrigin,hostSecret,now=Date.now,storag
         if(customerRead && req.method==='POST' && url==='/chat/v1/messages'){
           if(!/^[A-Za-z0-9_-]{1,128}$/.test(body.event_id))throw failure(400,'invalid_request');
           const check=async()=>{if(!await current(login)||s.cap!==cap||Date.parse(cap.expires_at)<=now())throw failure(401,'chat_session_required');};
+          leaveSend=await enterSend(cap.conversation_id);
+          if(res.destroyed)return;
+          await check();
           const previousExchange=async()=>{
             await check();
             const h=await remote(url,'GET',cap.access_token);
@@ -244,7 +266,7 @@ export async function startAdapter({gatewayOrigin,hostSecret,now=Date.now,storag
       }
       respond(res,200,data);
     }catch(e){if(!res.headersSent)respond(res,e.status||500,{code:e.code||'internal_error'});else res.end();}
-    finally{active--;}
+    finally{leaveSend?.();active--;}
   });
   server.requestTimeout=20000;server.headersTimeout=5000;server.keepAliveTimeout=5000;server.maxHeadersCount=64;
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
