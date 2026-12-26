@@ -92,7 +92,7 @@ try {
 }
 
 $request['checkSession']=static function(){};
-$content='订单号 A101 发货了吗？订单号 B202 的钱退回来了没？';
+$content='订单号 A101 发货安排如何？订单号 B202 的钱退回来了没？';
 foreach (['order.shipping|order.refund'=>'answer','order.refund|order.shipping'=>'clarify',
     'order.shipping|order.shipping'=>'unavailable','order.shipping|order.unknown'=>'unavailable',
     'order.shipping|order.refund B303'=>'unavailable','PASS'=>'clarify','CLARIFY'=>'clarify'] as $choice=>$kind) {
@@ -101,7 +101,7 @@ foreach (['order.shipping|order.refund'=>'answer','order.refund|order.shipping'=
     $registry=CustomerRead::register(OrderQueries::definitions($config,$lookup),2000,$audit,$classify,5000,true);
     $decision=$registry['customerRead'](['content'=>$content]+$request);
     expectBusiness($decision['kind']===$kind && count($models)===1 && $models[0][1]===5000,$choice);
-    expectBusiness(json_decode($models[0][0][1]['content'],true)===['订单号 A101 发货了吗','订单号 B202 的钱退回来了没'],'original clauses');
+    expectBusiness(json_decode($models[0][0][1]['content'],true)===['订单号 A101 发货安排如何','订单号 B202 的钱退回来了没'],'original clauses');
     expectBusiness($reads===($kind==='answer'?[['owner','A101',2000],['owner','B202',2000]]:[]),'model reads');
     expectBusiness(!preg_match('/owner|A101|B202|B303/',json_encode($audits)),'private audit');
 }
@@ -118,4 +118,20 @@ foreach (['2,1'=>'answer','1,2'=>'clarify','2,2'=>'unavailable','0,1'=>'unavaila
     $catalog=json_decode(explode('候选：',$models[0][0]['content'])[1],true);
     expectBusiness(array_column($catalog,'id')===[1,2],'enabled IDs only');
     expectBusiness($reads===($kind==='answer'?[['owner','C303',2000],['owner','B202',2000]]:[]),'independent evidence');
+}
+
+$config['order_shipping_lookup']=true;
+foreach (['order.refund'=>'answer','order.shipping'=>'unavailable','PASS'=>'clarify','CLARIFY'=>'clarify'] as $choice=>$kind) {
+    foreach ([false,true] as $reverse) {
+        $reads=$models=[];
+        $classify=static function($messages)use(&$models,$choice){$models[]=$messages;return $choice;};
+        $registry=CustomerRead::register(OrderQueries::definitions($config,$lookup),2000,$audit,$classify,5000,true);
+        $parts=['订单号 A101 发货了吗','订单号 B202 的钱退回来了没'];
+        $content=implode('？',$reverse?array_reverse($parts):$parts);
+        $decision=$registry['customerRead'](['content'=>$content]+$request);
+        expectBusiness($decision['kind']===$kind && count($models)===1,'fallback '.$choice);
+        expectBusiness($models[0][1]['content']===$parts[1] && !preg_match('/A101|order\.shipping|owner/',json_encode($models)),'local stays private');
+        $expected=$reverse?['B202','A101']:['A101','B202'];
+        expectBusiness(array_column($reads,1)===($kind==='answer'?$expected:[]),'fallback order');
+    }
 }

@@ -14,7 +14,7 @@ test('Node and PHP classify the same two original clauses with the same instruct
   const registry=serviceQueries({refund:()=>({state:'processing'}),delivery:()=>({state:'pending'})},
     {splitIntents:true,audit:()=>{},complete:m=>{sent=m;return 'order.refund|order.delivery';}});
   const result=await registry.customerRead({customerID:'fixture',checkSession:()=>{},
-    content:'订单号 LAB404 退回的款项到哪一步了？订单号 LAB101 物流状态'});
+    content:'订单号 LAB404 退回的款项到哪一步了？订单号 LAB101 物流现在什么情况'});
   assert.equal(result.kind,'answer');
   assert.deepEqual(sent[1],messages[1]);
   assert.equal(sent[0].content.split('候选：')[0],messages[0].content.split('候选：')[0]);
@@ -121,7 +121,7 @@ test('separate deadlines and audits; expired identity stops the second lookup',a
 });
 
 test('model pair: reject malformed, disabled, contradictory or unsafe choices before either read',async()=>{
-  const content='订单号 A101 发货了吗？订单号 B202 的钱退回来了没？';
+  const content='订单号 A101 发货安排如何？订单号 B202 的钱退回来了没？';
   for(const [choice,kind] of [
     ['order.shipping|order.refund','answer'],['order.refund|order.shipping','clarify'],
     ['PASS','clarify'],['CLARIFY','clarify'],['order.shipping','unavailable'],
@@ -138,7 +138,7 @@ test('model pair: reject malformed, disabled, contradictory or unsafe choices be
     assert.equal(result.kind,kind,choice);
     assert.equal(calls.length,1);
     assert.equal(calls[0][1],5000);
-    assert.deepEqual(JSON.parse(calls[0][0][1].content),['订单号 A101 发货了吗','订单号 B202 的钱退回来了没']);
+    assert.deepEqual(JSON.parse(calls[0][0][1].content),['订单号 A101 发货安排如何','订单号 B202 的钱退回来了没']);
     assert.doesNotMatch(JSON.stringify(calls),/private-owner|order\.delivery/);
     assert.doesNotMatch(JSON.stringify(events),/private-owner|A101|B202|B303/);
     assert.deepEqual(reads,kind==='answer'?[['private-owner','A101'],['private-owner','B202']]:[]);
@@ -157,7 +157,7 @@ test('pair extractor cannot substitute the other clause reference',async()=>{
 });
 
 test('numeric pair IDs are local to enabled candidates and strictly parsed',async()=>{
-  const content='订单号 A101 的钱退回来了没？订单号 B202 物流状态';
+  const content='订单号 A101 的钱退回来了没？订单号 B202 物流现在什么情况';
   const reads=[],calls=[];
   const lookup=state=>(owner,no)=>{reads.push(no);return {state};};
   const services={refund:lookup('processing'),delivery:lookup('sent')};
@@ -201,4 +201,42 @@ test('numeric delivery and refund reject every conflicting pair before reads',as
     }
   }
   assert.deepEqual(calls,[]);
+});
+
+test('only unresolved text goes to classification, even with a local-only capability',async()=>{
+  for(const options of [{},{numericPairs:true},{parallelIntents:true}]){
+    for(const reverse of [false,true]){
+      const inputs=[],reads=[];
+      const lookup=state=>(owner,no)=>{reads.push(no);return {state};};
+      const {customerRead}=serviceQueries({shipping:lookup('pending'),refund:lookup('processing')},{
+        ...options,splitIntents:true,audit:()=>{},complete:m=>{inputs.push(m);return 'order.refund';}
+      });
+      const parts=['订单号 A101 发货了吗','订单号 B202 的钱退回来了没'];
+      if(reverse)parts.reverse();
+      const result=await customerRead({content:parts.join('？'),customerID:'private-owner',checkSession:()=>{}});
+      assert.equal(result.kind,'answer');
+      assert.deepEqual(reads,reverse?['B202','A101']:['A101','B202']);
+      assert.equal(inputs.length,1);
+      assert.equal(inputs[0][1].content,'订单号 B202 的钱退回来了没');
+      assert.doesNotMatch(JSON.stringify(inputs),/A101|order\.shipping|private-owner/);
+    }
+  }
+});
+
+test('local plan needs no intent metadata and waits for successful fallback and reauthentication',async()=>{
+  const calls=[];
+  const base={enabled:true,labels:{ok:'ok',not_found:'-',unavailable:'!',clarify:'?'},
+    execute:({params})=>{calls.push(params.reference);return {outcome:'found',state:'ok'};}};
+  const definitions=[{...base,id:'local',topic:['预约'],plan:()=>({selector:'reference',reference:'A1'})},
+    {...base,id:'remote',topic:['维修'],plan:()=>null,
+      intent:{description:'维修进度',extract:()=>({selector:'reference',reference:'B2'})}}];
+  const ask=async (choice,checkSession=()=>{})=>registerReads(definitions,{
+    splitIntents:true,complete:()=>choice,audit:()=>{}
+  }).customerRead({customerID:'owner',content:'预约 A1？维修 B2 怎样了',checkSession});
+  for(const choice of ['local','remote|local','PASS','CLARIFY',null])assert.notEqual((await ask(choice)).kind,'answer');
+  let n=0;
+  await assert.rejects(ask('remote',()=>{if(++n===2)throw Error('logout');}),/logout/);
+  assert.deepEqual(calls,[]);
+  assert.equal((await ask('remote')).kind,'answer');
+  assert.deepEqual(calls,['A1','B2']);
 });

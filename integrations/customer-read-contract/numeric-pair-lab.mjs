@@ -21,7 +21,7 @@ if(live){
     env.AI_BASE_URL?.replace(/\/$/,'')!=='https://api.deepseek.com')throw Error('unexpected experiment settings');
   client=intentModel({model:env.AI_MODEL,endpoint:'https://api.deepseek.com/chat/completions',
     apiKey:env.AI_API_KEY,thinking:'disabled'},(url,init)=>{
-    if(++requests>(parallel?15:10))throw Error('budget exceeded');
+    if(++requests>(parallel?13:10))throw Error('budget exceeded');
     return fetch(url,init);
   });
 }
@@ -37,6 +37,12 @@ outer:for(const [i,[id,content,expected,kind,first,a,second,b]] of cases.entries
       start??=performance.now();
       const index=calls++;
       const catalog=JSON.parse(messages[0].content.split('候选：').at(-1));
+      if(id==='hybrid'||id==='prior'){
+        const local=id==='hybrid'?first:second;
+        const text=inputs[id==='hybrid'?1:0];
+        if(messages.length!==2||messages[1].content!==text||catalog.some(c=>c.id===local))throw Error('unexpected fallback');
+        return live?client(messages,options):'order.refund';
+      }
       if(catalog.length!==ids.length||catalog.some((c,n)=>c.id!==(numericPairs?n+1:ids[n]))||
         messages.length!==2||messages[1].content!==(parallelIntents?inputs[index]:JSON.stringify(inputs))){
         throw Error('unexpected input');
@@ -52,7 +58,7 @@ outer:for(const [i,[id,content,expected,kind,first,a,second,b]] of cases.entries
       if(r.event==='customer_intent'){end=performance.now();events.push(r);}
     }});
     const result=await customerRead({customerID:'fixture',content,checkSession:()=>{},previousExchange:()=>null});
-    if(calls!==(parallelIntents?2:1)||events.length!==calls)throw Error('expected model case');
+    if(calls!==(parallelIntents&&id!=='hybrid'&&id!=='prior'?2:1)||events.length!==calls)throw Error('expected model case');
     events.sort((a,b)=>a.clause-b.clause);
     const match=JSON.stringify(reads)===JSON.stringify([[first,a,'fixture'],[second,b,'fixture']]);
     const row={id,experiment,calls,correct:match&&result.kind===kind,wrongRead:reads.length>0&&!match,

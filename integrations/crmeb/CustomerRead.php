@@ -200,18 +200,32 @@ final class CustomerRead
         if (in_array(null,array_column($clauses,'plan'),true)) {
             if (!$model || preg_match('/改查|改为|别查|不查|不是|不用查|只查|取消|申请|修改|删除|他人|别人|同事/u',$query)) return self::CLARIFY_TOPICS;
             $catalog=array_intersect_key($model['candidates'],$topics);
-            if (count($catalog)<2) return self::CLARIFY_TOPICS;
+            $pending=array_keys(array_column($clauses,'plan'),null,true);
+            $single=count($pending)===1;
+            if ($single) {
+                $index=$pending[0];
+                unset($catalog[$clauses[1-$index]['id']]);
+                if ($clauses[$index]['id']!==null) {
+                    $catalog=array_intersect_key($catalog,[$clauses[$index]['id']=>true]);
+                }
+            }
+            if (count($catalog)<count($pending)) return self::CLARIFY_TOPICS;
             foreach ($clauses as $i=>$c) {
-                if ($c['id']!==null && !isset($catalog[$c['id']])) return self::CLARIFY_TOPICS;
+                if ($c['plan']===null && $c['id']!==null && !isset($catalog[$c['id']])) return self::CLARIFY_TOPICS;
                 if (preg_match_all('/[A-Za-z0-9_-]+/',$c['content'],$m)!==1 || !preg_match('/[0-9]/',$m[0][0])) return self::CLARIFY_TOPICS;
                 $refs[$i]=$m[0][0];
             }
             $check();
-            $input=json_encode(array_column($clauses,'content'),JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
-            $choice=self::classify($model['complete'],$catalog,$input,$model['intentTimeoutMs'],$audit,true,$model['numericPairs']);
+            $input=$single?$clauses[$index]['content']:json_encode(array_column($clauses,'content'),JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+            $choice=self::classify($model['complete'],$catalog,$input,$model['intentTimeoutMs'],$audit,!$single,!$single && $model['numericPairs']);
             if ($choice===null) return ['kind'=>'unavailable','text'=>'暂时无法识别查询，请稍后再试。'];
             if ($choice==='PASS'||$choice==='CLARIFY') return self::CLARIFY_TOPICS;
-            $ids=explode('|',$choice);
+            if ($single) {
+                $ids=array_column($clauses,'id');
+                $ids[$index]=$choice;
+            } else {
+                $ids=explode('|',$choice);
+            }
             foreach ($clauses as $i=>$c) {
                 $id=$ids[$i];
                 if ($c['id']!==null && $c['id']!==$id) return self::CLARIFY_TOPICS;

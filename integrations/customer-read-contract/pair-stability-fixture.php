@@ -21,7 +21,7 @@ $complete=static function($messages)use(&$prompts,$choice){
 };
 $audit=static function($event)use(&$events){$events[]=$event;};
 $read=CustomerRead::register($definitions,2000,$audit,$complete,10000,true)['customerRead'];
-$answer=$read(['customerID'=>'fixture','content'=>'订单号 LAB404 退回的款项到哪一步了？订单号 LAB101 物流状态',
+$answer=$read(['customerID'=>'fixture','content'=>'订单号 LAB404 退回的款项到哪一步了？订单号 LAB101 物流现在什么情况',
     'previousExchange'=>static fn()=>null,'checkSession'=>static function(){}]);
 if(count($prompts)!==1)throw new RuntimeException('expected one classification');
 $ok=$reads===[['fixture','LAB404',2000],['fixture','LAB101',2000]]

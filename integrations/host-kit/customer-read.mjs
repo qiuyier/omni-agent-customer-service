@@ -56,20 +56,29 @@ async function readPair(query,topics,entries,customerID,checkSession,timeoutMs,a
   if(typeof customerID!=='string'||!customerID.trim())throw TypeError('missing customer identity');
   if(clauses.some(c=>c.plan===null)){
     if(!model||/改查|改为|别查|不查|不是|不用查|只查|取消|申请|修改|删除|他人|别人|同事/u.test(query))return clarifyTopics();
-    const catalog=new Map([...model.candidates].filter(([id])=>topics.has(id)));
-    if(catalog.size<2||clauses.some(c=>c.id&&!catalog.has(c.id)))return clarifyTopics();
+    const local=clauses.findIndex(c=>c.plan!==null);
+    const pending=clauses.findIndex(c=>c.plan===null);
+    const catalog=new Map([...model.candidates].filter(([id])=>topics.has(id)&&
+      (local<0||(id!==clauses[local].id&&(!clauses[pending].id||clauses[pending].id===id)))));
+    if(catalog.size<(local<0?2:1)||clauses.some(c=>!c.plan&&c.id&&!catalog.has(c.id)))return clarifyTopics();
     const refs=clauses.map(c=>c.content.match(/[A-Za-z0-9_-]+/g)??[]);
     if(refs.some(r=>r.length!==1||!/\d/.test(r[0])))return clarifyTopics();
     await checkSession();
-    // Both classifiers see only their own clause. Promise.all preserves order
-    // even when the second request returns first. Reads start after validation.
-    const ids=model.parallelIntents
-      ? await Promise.all(clauses.map((c,i)=>classify(model.complete,catalog,c.content,
-          model.intentTimeoutMs,audit,false,false,i+1)))
-      : (await classify(model.complete,catalog,JSON.stringify(clauses.map(c=>c.content)),
-          model.intentTimeoutMs,audit,true,model.numericPairs))?.split('|');
+    let ids;
+    if(local>=0){
+      // Keep the resolved text, reference and capability out of the model request.
+      ids=clauses.map(c=>c.id);
+      ids[pending]=await classify(model.complete,catalog,clauses[pending].content,
+        model.intentTimeoutMs,audit,false,false,pending+1);
+    }else if(model.parallelIntents){
+      ids=await Promise.all(clauses.map((c,i)=>classify(model.complete,catalog,c.content,
+        model.intentTimeoutMs,audit,false,false,i+1)));
+    }else{
+      ids=(await classify(model.complete,catalog,JSON.stringify(clauses.map(c=>c.content)),
+        model.intentTimeoutMs,audit,true,model.numericPairs))?.split('|');
+    }
     if(!ids||ids.some(id=>!id))return {kind:'unavailable',text:'暂时无法识别查询，请稍后再试。'};
-    if(ids.length!==2||ids[0]===ids[1]||ids.some(id=>!catalog.has(id))||
+    if(ids.length!==2||ids[0]===ids[1]||ids.some((id,i)=>i!==local&&!catalog.has(id))||
        clauses.some((c,i)=>c.id&&c.id!==ids[i]))return clarifyTopics();
     for(const [i,c] of clauses.entries()){
       c.id=ids[i];

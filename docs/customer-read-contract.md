@@ -73,14 +73,15 @@ await mountSupport({...options, customerRead: registry.customerRead});
 需同时开启拆分和模型分类（Node：`splitIntents: true` 并提供 complete；CRMEB：`split_intents` 和 `intent_model_enabled` 均为 true）。升级前确认允许将客户分句及其中的单号发给已配置的模型。两个明确的本地计划仍优先，零模型请求。
 
 - 未改口且检测到两个以上含数字的编号片段时，先尝试双查。必须能切成两句；模型路径要求每句只有一个由 ASCII 字母、数字、下划线或连字符组成且含数字的编号。部分写操作、他人、否定等关键词直接拦截。无法划分不交给模型自由改写。
-- 仅当本地计划不完整时，按原顺序发送两段文本的 JSON 数组和已启用、同时声明 topic 与 intent 的候选说明。不附身份、历史、数据库结果。一次分类默认 5 秒，模型只能选 `ID1|ID2`、PASS 或 CLARIFY。后两者在双查路径均要求分别提问。格式错误、未知或重复 ID、超时返回不可用，不退回单查。
+- 只有一句无法确定时，按单意图协议只发送这一句。例如“订单号 A101 发货了吗？订单号 B202 的钱退回来了没？”本地已确定发货，只发送第二句。候选排除已确定的能力；待分类句有明确 topic 时仅保留对应候选。已确定的能力不必配置 intent。模型仅返回一个能力 ID、PASS 或 CLARIFY。两个实验开关也遵守此规则。
+- 两句都无法确定时，默认仍按顺序发送两段文本的 JSON 数组，接受 `ID1|ID2`、PASS 或 CLARIFY。只提供启用且声明 topic 与 intent 的候选，不附身份、历史或查询结果。每次分类默认 5 秒。PASS 或 CLARIFY 要求分别提问；分类失败或超时不执行任何查询，包括已确定的那一项。
 - 模型不能覆盖明确的 topic 或已有计划。缺失的计划由对应的本地 extract 根据本句提取，两个 reference 都必须与各自原文编号一致（忽略大小写）。分类审计 selected_pair 只代表格式和候选通过，实际执行看逐项 customer_read。每次执行仍由宿主核验当前客户和记录归属。无明确关键词时模型仍可能选错业务。
 
 [双意图实测与复现](mixed-intent-acceptance.md#模型辅助双意图验收)
 
 ### 分句并行分类实验（仅 Node，默认关闭）
 
-在 splitIntents 和 complete 已配置的前提下，registerReads 可传 `parallelIntents: true`，不能与 numericPairs 同开。两个本地计划齐全时零模型调用；需模型时，两句都要各自唯一命中 topic 或 pairAliases，才并行分类。每次只提供本句与已启用候选，单独计时和中止，customer_intent 的 clause 为 1 或 2，审计可能乱序。内置适配器在响应可用时仅增加白名单计数 input_tokens、output_tokens、cached_tokens。
+在 splitIntents 和 complete 已配置的前提下，registerReads 可传 `parallelIntents: true`，不能与 numericPairs 同开。两个本地计划齐全时零模型调用；两句都需要模型且各自唯一命中 topic 或 pairAliases 时才并行；仅缺一项时只调用一次。每次只提供本句与已启用候选，单独计时和中止，customer_intent 的 clause 为 1 或 2，审计可能乱序。内置适配器在响应可用时仅增加白名单计数 input_tokens、output_tokens、cached_tokens。
 
 按原顺序合并选择。任一超时、拒绝、输出无效、重复业务或与本地证据冲突时两项均不查。通过全部校验后仍按原规则逐项复核会话、串行读取和合并答复；并行的是分类，不是数据库操作。当前 [实测结果](mixed-intent-acceptance.md#独立并行分类对照) 不支持将其作为默认方案。
 

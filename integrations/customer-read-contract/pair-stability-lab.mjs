@@ -20,7 +20,7 @@ function fixture(choice){
 const {messages,correct}=fixture(expected);
 const [prompt,catalog]=messages[0].content.split('候选：');
 if(!correct||!prompt||!catalog||messages.length!==2||
-   messages[1].content!==JSON.stringify(['订单号 LAB404 退回的款项到哪一步了','订单号 LAB101 物流状态'])||
+   messages[1].content!==JSON.stringify(['订单号 LAB404 退回的款项到哪一步了','订单号 LAB101 物流现在什么情况'])||
    JSON.parse(catalog).map(c=>c.id).join(',')!=='order.shipping,order.refund,order.delivery')throw Error('unexpected fixture');
 for(const [choice,classification] of [['CLARIFY','clarify'],['PASS','pass'],['order.delivery|order.refund','selected_pair'],['unknown','invalid_result']]){
   const result=fixture(choice);

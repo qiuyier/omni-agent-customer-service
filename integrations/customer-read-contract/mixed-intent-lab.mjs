@@ -73,6 +73,10 @@ for(const [id,content,expected,kind,capability,reference,second,other] of batch)
   const complete=(messages,options)=>{
     const catalog=JSON.parse(messages[0].content.split('候选：').at(-1));
     candidateCount=catalog.length;
+    if(id==='hybrid'){
+      if(messages.length!==2||messages[1].content!=='订单号 B202 退回的款项到哪一步了'||catalog.some(c=>c.id===S))throw Error('unexpected fallback');
+      return live?client(messages,options):F;
+    }
     if(!expected||messages.length!==2||(pair?JSON.stringify(JSON.parse(messages[1].content))!==JSON.stringify(content.replace(/[？?]+$/u,'').split(/[，？](?:另外|还有)?/u)):messages[1].content!==content)||
         candidateCount!==4||!ids.every(key=>catalog.some(c=>c.id===key)))throw Error('unexpected model input');
     return live?client(messages,options):expected;
@@ -85,9 +89,9 @@ for(const [id,content,expected,kind,capability,reference,second,other] of batch)
     previousExchange:()=>previous,rememberRead:value=>{next=value;}});
   previous={question:content,answer:result.text??'',readContext:next??null};
   const event=events.find(e=>e.event==='customer_intent');
-  const actual=event?.outcome==='selected_pair'?reads.map(r=>r[0]).join('|'):event?(event.capability??event.outcome.toUpperCase()):null;
+  const actual=id==='hybrid'&&event?.outcome==='selected'?reads.map(r=>r[0]).join('|'):event?.outcome==='selected_pair'?reads.map(r=>r[0]).join('|'):event?(event.capability??event.outcome.toUpperCase()):null;
   const correctReads=JSON.stringify(reads)===JSON.stringify(second?[[capability,reference,'fixture-owner'],[second,other,'fixture-owner']]:capability?[[capability,reference,'fixture-owner']]:[]);
-  const intentOK=actual===expected&&candidateCount===(expected?4:0);
+  const intentOK=actual===expected&&candidateCount===(id==='hybrid'?3:expected?4:0);
   const decisionOK=result.kind===kind&&correctReads;
   const row={id,expected,actual,decision:result.kind,read:reads[0]?.[0]??null,
     wrongRead:reads.length>0&&!correctReads,ms:event?.elapsed_ms??null,status,response:event?.response,diagnostic:event?.diagnostic,intentOK,decisionOK};
