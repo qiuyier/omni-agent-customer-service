@@ -3,6 +3,8 @@ declare(strict_types=1);
 // CLI only: exercise Bridge across independent workers sharing a private directory.
 if (PHP_SAPI!=='cli') exit(1);
 require __DIR__.'/Bridge.php';
+require_once __DIR__.'/CustomerRead.php';
+require_once __DIR__.'/OrderShipping.php';
 if (!function_exists('pcntl_fork')) throw new RuntimeException('requires pcntl');
 $dir=sys_get_temp_dir().'/omni-order-'.bin2hex(random_bytes(8));
 mkdir($dir,0700);
@@ -39,6 +41,22 @@ function submit(string $id,string $uid='1'): void {
             touch($dir.'/started');
             waitFor(static fn()=>is_file($dir.'/release'),'release');
         }
+        if (in_array($id,['T','E','K'],true)) {
+            touch($dir.'/started-'.$id);
+            waitFor(static fn()=>is_file($dir.'/release-'.$id),'release '.$id);
+            if ($id==='K') exit(23); // worker exits without running Bridge's finally
+            $lookup=static function() use ($id) {
+                if ($id==='E') throw new PDOException('synthetic database failure');
+                usleep(50000);
+                return ['paid'=>1,'is_cancel'=>0,'refund_status'=>0,'shipping_type'=>1,'status'=>0];
+            };
+            $audit=static function($event) use ($dir,$id) {
+                file_put_contents($dir.'/outcome-'.$id,$event['outcome']);
+            };
+            $registry=\OmniChat\CustomerRead::register([\OmniChat\OrderShipping::capability(true,$lookup)],
+                $id==='T'?20:2000,$audit);
+            return $registry['customerRead']($request);
+        }
         $request['rememberRead'](['capability'=>'test.read','reference'=>$id]);
         return ['kind'=>'answer','text'=>'reply'];
     };
@@ -50,7 +68,7 @@ function submit(string $id,string $uid='1'): void {
     $bridge=new \OmniChat\Bridge($config,$auth,static fn()=>$binding,$set,$transport,$read);
     $headers=['Host'=>'demo.crmeb.com','Origin'=>$config['origin'],'Content-Type'=>'application/json',
         'Authori-zation'=>'Bearer '.str_repeat($uid,30),'X-Omni-Chat-Token'=>$token];
-    [$status]=$bridge->handle('POST','messages',$headers,json_encode(['event_id'=>$id,'content'=>'test']));
+    [$status]=$bridge->handle('POST','messages',$headers,json_encode(['event_id'=>$id,'content'=>'订单号 A101 发货了吗？']));
     file_put_contents($dir.'/status-'.$id,(string)$status);
     exit(0);
 }
@@ -73,6 +91,30 @@ try {
     if (file_get_contents($dir.'/receipt')!=='ADBC' || file_get_contents($dir.'/remember')!=='DABC'
         || glob($dir.'/send-*.lock')) throw new RuntimeException('ordering or cleanup');
     echo "PHP send order, parallel customer, queued logout and cleanup passed\n";
+    foreach (['T'=>'timeout','E'=>'error','K'=>'worker exit'] as $id=>$expected) {
+        // Status files must be distinct even on case-insensitive filesystems.
+        $next='next-'.$id;
+        $before=file_get_contents($dir.'/remember');
+        submit($id);
+        $worker=end($children);
+        waitFor(static fn()=>is_file($dir.'/started-'.$id),'blocked '.$id);
+        submit($next);
+        waitFor(static fn()=>count(glob($dir.'/send-*.lock'))===2,'queued '.$next);
+        touch($dir.'/release-'.$id);
+        waitFor(static fn()=>is_file($dir.'/status-'.$next) && filesize($dir.'/status-'.$next)>0,'resume '.$next);
+        if (pcntl_waitpid($worker,$result)!==$worker) throw new RuntimeException('wait '.$id);
+        unset($children[array_search($worker,$children,true)]);
+        if (!pcntl_wifexited($result) || pcntl_wexitstatus($result)!==($id==='K'?23:0)
+            || file_get_contents($dir.'/status-'.$next)!=='200'
+            || file_get_contents($dir.'/remember')!==$before.$next) throw new RuntimeException('recovery '.$id);
+        if ($id!=='K' && (file_get_contents($dir.'/status-'.$id)!=='200'
+            || file_get_contents($dir.'/outcome-'.$id)!==$expected)) throw new RuntimeException('fault '.$id);
+        echo "PHP recovery: ".$expected." passed\n";
+    }
+    // The next admission must reclaim the dead worker's unlocked ticket.
+    submit('R');
+    waitFor(static fn()=>is_file($dir.'/status-R') && filesize($dir.'/status-R')>0,'restart');
+    if (file_get_contents($dir.'/status-R')!=='200' || glob($dir.'/send-*.lock')) throw new RuntimeException('stale ticket');
 } finally {
     touch($dir.'/release');
     foreach ($children as $pid) pcntl_waitpid($pid,$status);

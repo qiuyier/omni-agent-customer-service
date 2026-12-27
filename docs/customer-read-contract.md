@@ -225,6 +225,20 @@ node integrations/customer-read-contract/intent-lab.mjs --allow-real-ai
 
 另用 `php integrations/crmeb/ordering_test.php`（CLI 需 pcntl）验证多进程桥接，包含排队中登出、另一客户先完成和票据清理。PHP 使用模拟传输和读取器；未实测浏览器、生产负载、MySQL 或真实模型。
 
+### 并发排队期间的异常恢复
+
+复用上面的两条命令。Node 专项共 9 项通过（原 6 项及新增 3 项）。先阻塞 A101，再确认同一客户的 B202 请求体已到达适配器，且 B202 尚未执行。故障后核对 B202 的回复，再用原事件 ID 重放 A101，最后问“刚才那个退款呢？”。
+
+| 首条请求故障 | 首条结果 | 后续表现 |
+| --- | --- | --- |
+| 超过默认 2 秒查询时限 | 审计 timeout，发出取消信号；人为延迟到 B202 回复后才返回旧结果 | B202 不必等待旧结果，追问仍查 B202 |
+| SQLite 查询不存在的列 | 审计 error，仅回复暂时无法确认，不返回 SQL 异常 | 排队中的 B202 和后续追问均正常 |
+| 首条正在查询时中断客户 HTTP 连接 | 确认响应完成前已断线；代理已转发的请求仍完成并保存 | 重放取得原答复，未重复执行，追问仍查 B202 |
+
+每组业务读取器均调用 3 次（A101、B202、B202），历史只有 3 条客户消息和 3 条关联回复。断线不等于撤回；恢复时应复用原事件 ID 和正文。本次未模拟整机断网、服务重启或持久化故障。
+
+PHP 7.4 多进程测试另覆盖同步读取超时（测试预算 20 ms，回调延迟 50 ms）、模拟 PDOException、首进程直接退出。三种情况下后续进程均返回 200，只有成功的后续请求写入新上下文，进程退出后遗留的票据在下一次进入时回收。PHP 同步读取仍需等待驱动返回，不能据此推断驱动永久阻塞时队列也能立即恢复。
+
 ## 原有 v1 回调输入与输出
 
 每次调用只提供 customerID（从已核验的业务登录取得，不取自对话）、content（不可信客户正文）和 previousExchange()（按需读取，Node 需 await）。后者只返回当前绑定会话机器人接待状态下、最近一对具有回复关联的客户问题与机器人回答，即 {question,answer} 或 null。它不是跨会话记忆，也不是授权凭据。查询必须按 customerID 和资源标识共同过滤。
@@ -248,6 +262,8 @@ node integrations/customer-read-contract/intent-lab.mjs --allow-real-ai
 阅读实现：[PHP 订单](../integrations/crmeb/OrderQueries.php)、[Node 多业务](../integrations/device-repair/service-queries.mjs)。业务字段和状态留在宿主；上下文校验和签名转发在各语言的适配器，幂等保存与人工接管规则在通用网关。
 
 ## 可重复验收
+
+第四阶段统一离线回归：`bash scripts/customer_read_check.sh`（PHP CLI 需 pcntl）。查看[收尾验收报告](customer-read-stage4.md)了解真实模型、MySQL 的独立实测结果及适用边界。
 
 在项目根目录运行（Node 24+、PHP CLI 7.4+、Go）：
 

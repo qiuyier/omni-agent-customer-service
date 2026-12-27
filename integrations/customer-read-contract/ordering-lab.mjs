@@ -1,4 +1,5 @@
 // Manual acceptance: node --test integrations/customer-read-contract/ordering-lab.mjs
+import diagnostics from 'node:diagnostics_channel';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -22,7 +23,7 @@ for(const scenario of cases)test(scenario.name,{timeout:20000},async t=>{
   t.after(()=>db.close());
   db.exec('CREATE TABLE refunds(owner TEXT, ref TEXT, state TEXT, PRIMARY KEY(owner,ref))');
   const get=db.prepare('SELECT state FROM refunds WHERE owner=? AND ref=?');
-  const reads=[],completed=[];
+  const reads=[];
   const started=Promise.withResolvers(),release=Promise.withResolvers();
   const {customerRead}=serviceQueries({refund:async(owner,ref)=>{
     reads.push([owner,ref]);
@@ -33,44 +34,12 @@ for(const scenario of cases)test(scenario.name,{timeout:20000},async t=>{
     }
     return row;
   }},{audit:()=>{},readTimeoutMs:5000});
-  const lab=await createFixture({customerRead});
-  t.after(()=>lab.close());
-  await lab.attach();
-  async function call(path,user={},body){
-    const headers={Origin:lab.origin,'Content-Type':'application/json'};
-    if(user.cookie)headers.Cookie=user.cookie;
-    if(user.token)headers.Authorization='Bearer '+user.token;
-    const response=await fetch(lab.origin+path,{headers,method:body?'POST':'GET',body:JSON.stringify(body)});
-    assert.equal(response.status,200,path);
-    return {data:await response.json(),cookie:response.headers.get('set-cookie')?.split(';')[0]};
-  }
-  async function login(account){
-    const password=lab.accounts.find(a=>a.handle===account).passphrase;
-    const {cookie}=await call('/auth/customer/login',{},{account,password});
-    const {data}=await call('/host/chat-session',{cookie},{});
-    return {cookie,token:data.access_token,id:data.user.id};
-  }
+  const {login,send,reply,history,completed}=await openHTTP(t,customerRead);
   const a=await login('lin'),b=scenario.other?await login('zhou'):a;
   const insert=db.prepare('INSERT INTO refunds VALUES (?,?,?)');
   insert.run(a.id,'A101','processing');
   insert.run(b.id,'B202','refunded');
   insert.run(a.id,'C303','none');
-  const path='/chat/v1/messages';
-  async function send(user,event_id,content){
-    const {data}=await call(path,user,{event_id,content});
-    completed.push(event_id);
-    return {user,content,...data};
-  }
-  const history=async user=>(await call(path,user)).data.messages;
-  async function reply(sent){
-    const messages=await history(sent.user);
-    const question=messages.find(m=>m.id===sent.message_id);
-    const answer=messages.find(m=>m.id===sent.reply_message_id);
-    assert.equal(question?.content,sent.content);
-    assert.equal(answer?.role,'bot');
-    assert.equal(answer.reply_to_message_id,question.id);
-    return answer.content;
-  }
   if(scenario.seed){
     assert.equal(await reply(await send(a,'seed','订单号 C303 退款进度')),labels.C303);
     assert.deepEqual(reads.splice(0),[[a.id,'C303']]);
@@ -109,4 +78,117 @@ for(const scenario of cases)test(scenario.name,{timeout:20000},async t=>{
     assert.equal(await reply(await send(b,'follow-b',repeat)),labels.B202);
     assert.deepEqual(reads,[[b.id,'B202']]);
   }
+});
+
+async function openHTTP(t,customerRead){
+  const completed=[];
+  const lab=await createFixture({customerRead});
+  t.after(()=>lab.close());
+  await lab.attach();
+  async function call(path,user={},body,signal){
+    const headers={Origin:lab.origin,'Content-Type':'application/json'};
+    if(user.cookie)headers.Cookie=user.cookie;
+    if(user.token)headers.Authorization='Bearer '+user.token;
+    const response=await fetch(lab.origin+path,{headers,signal,method:body?'POST':'GET',body:JSON.stringify(body)});
+    assert.equal(response.status,200,path);
+    return {data:await response.json(),cookie:response.headers.get('set-cookie')?.split(';')[0]};
+  }
+  async function login(account){
+    const password=lab.accounts.find(a=>a.handle===account).passphrase;
+    const {cookie}=await call('/auth/customer/login',{},{account,password});
+    const {data}=await call('/host/chat-session',{cookie},{});
+    return {cookie,token:data.access_token,id:data.user.id};
+  }
+  const path='/chat/v1/messages';
+  async function send(user,event_id,content,signal){
+    const {data}=await call(path,user,{event_id,content},signal);
+    completed.push(event_id);
+    return {user,content,...data};
+  }
+  const history=async user=>(await call(path,user)).data.messages;
+  async function reply(sent){
+    const messages=await history(sent.user);
+    const question=messages.find(m=>m.id===sent.message_id);
+    const answer=messages.find(m=>m.id===sent.reply_message_id);
+    assert.equal(question?.content,sent.content);
+    assert.equal(answer?.role,'bot');
+    assert.equal(answer.reply_to_message_id,question.id);
+    return answer.content;
+  }
+  return {lab,login,send,history,reply,completed};
+}
+
+// Observe HTTP admission at the private adapter, not just the client fetch call.
+// Wait until the next request body arrives before releasing the first lookup.
+for(const fault of ['timeout','sqlite','disconnect'])test('queue recovery: '+fault,{timeout:20000},async t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec('CREATE TABLE refunds(owner TEXT, ref TEXT, state TEXT, PRIMARY KEY(owner,ref))');
+  const get=db.prepare('SELECT state FROM refunds WHERE owner=? AND ref=?');
+  const started=Promise.withResolvers(),release=Promise.withResolvers(),late=Promise.withResolvers();
+  const reads=[],outcomes=[];
+  let signal,sqliteError;
+  const {customerRead}=serviceQueries({refund:async(owner,ref,options)=>{
+    reads.push([owner,ref]);
+    if(ref==='A101'){
+      signal=options.signal;
+      started.resolve();
+      await release.promise; // deliberately ignore cancellation to simulate a late driver
+      if(fault==='sqlite'){
+        try{db.prepare('SELECT missing_column FROM refunds').get();}
+        catch(error){sqliteError=error.code;throw error;}
+      }
+      const row=get.get(owner,ref);
+      late.resolve();
+      return row;
+    }
+    return get.get(owner,ref);
+  }},{audit:event=>outcomes.push(event.outcome)});
+  const {lab,login,send,history,reply}=await openHTTP(t,customerRead);
+  const user=await login('lin');
+  const insert=db.prepare('INSERT INTO refunds VALUES (?,?,?)');
+  insert.run(user.id,'A101','processing');
+  insert.run(user.id,'B202','refunded');
+  const channel=diagnostics.channel('http.server.request.start');
+  const admitted=Promise.withResolvers(),closed=Promise.withResolvers();
+  let received=0;
+  function observe({request,response}){
+    if(request.method!=='POST'||request.url!=='/chat/v1/messages')return;
+    if(request.headers.host===new URL(lab.origin).host){
+      if(!received)response.once('close',()=>closed.resolve(!response.writableEnded));
+    }else if(++received===2){
+      request.once('end',()=>setImmediate(admitted.resolve));
+    }
+  }
+  channel.subscribe(observe);
+  t.after(()=>channel.unsubscribe(observe));
+  const client=new AbortController();
+  const firstSend=send(user,'initial',first,client.signal);
+  const initial=fault==='disconnect'?assert.rejects(firstSend,{name:'AbortError'}):firstSend;
+  await Promise.race([started.promise,initial.then(()=>assert.fail('lookup not started'))]);
+  const queued=send(user,'next',second);
+  try{
+    await Promise.race([admitted.promise,queued.then(()=>assert.fail('not queued'))]);
+    assert.deepEqual(reads,[[user.id,'A101']]);
+    assert.deepEqual(outcomes,[]);
+    if(fault==='disconnect'){
+      client.abort();
+      assert.equal(await closed.promise,true,'client disconnected before response');
+    }
+    if(fault!=='timeout')release.resolve();
+    const [,next]=await Promise.all([initial,queued]);
+    assert.equal(await reply(next),labels.B202);
+    if(fault==='timeout')assert.ok(signal.aborted);
+    if(fault==='sqlite')assert.equal(sqliteError,'ERR_SQLITE_ERROR');
+  }finally{release.resolve();}
+  if(fault==='timeout')await late.promise;
+  const replay=await send(user,'initial',first);
+  assert.equal(await reply(replay),fault==='disconnect'?labels.A101:'暂时无法确认退款状态，请稍后再试。');
+  assert.equal(await reply(await send(user,'follow',repeat)),labels.B202);
+  assert.deepEqual(reads,[[user.id,'A101'],[user.id,'B202'],[user.id,'B202']]);
+  assert.deepEqual(outcomes,[{timeout:'timeout',sqlite:'error',disconnect:'found'}[fault],'found','found']);
+  const messages=await history(user);
+  assert.deepEqual(messages.filter(m=>m.role==='customer').map(m=>m.content),[first,second,repeat]);
+  assert.equal(messages.filter(m=>m.role==='bot').length,3);
+  t.diagnostic(JSON.stringify({outcomes,refs:reads.map(r=>r[1]),messages:messages.length}));
 });
