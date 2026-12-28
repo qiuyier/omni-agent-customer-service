@@ -1,3 +1,4 @@
+import {MockActionAdapter} from './mock-action-adapter.mjs';
 import {randomUUID} from 'node:crypto';
 
 // One instance per server-side draft, never populated from client history.
@@ -15,7 +16,9 @@ function parse(field,value){
   return value;
 }
 
-export function createActionDraft(registry,id,binding,{labels={},initial={},now=Date.now}={}){
+export function createActionDraft(registry,id,binding,{labels={},initial={},now=Date.now,simulation=null}={}){
+  if(simulation!==null&&!(simulation instanceof MockActionAdapter))throw TypeError('invalid simulation');
+  let confirmed=null;
   const entry=registry.findEnabled(id);
   if(!entry||typeof binding!=='string'||!binding.trim())throw TypeError('invalid draft');
   const fields=new Map((entry.parameters??[]).map(p=>[p.name,p]));
@@ -134,7 +137,12 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
       const status=await Promise.race([inspect(),deadline]);
       if(expired()){controller.abort();return {status:'unavailable'};}
       if(version!==revision||original!==state||view(binding).status==='inactive')return {status:'inactive'};
-      if(show&&status==='eligible')return preview(customerID);
+      if(show&&status==='eligible'){
+        const card=preview(customerID);
+        if(simulation)Object.assign(pending,{identity,timeoutMs,
+          policy:{action:id,target,authorize,lookup,allowedStates:[...allowed]}});
+        return card;
+      }
       return {status};
     }catch{return {status:'unavailable'};}
     finally{clearTimeout(timer);}
@@ -161,6 +169,10 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
     if(now()>=card.expiresAt)return {status:'expired'};
     if(view(binding).status!=='ready')return {status:'inactive'};
     if(typeof content==='string'&&/^(确认|确认办理)[。！!]?$/u.test(content.trim())){
+      if(simulation){
+        const request={key:confirmationID,action:id,customerID:card.customerID,binding,params:state.params};
+        confirmed={...card,request,busy:false,sent:false};
+      }
       state=null;
       return {status:'confirmed',prompt:'已收到您的确认，尚未实际办理。'};
     }
@@ -175,5 +187,39 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
   function requestConfirmation(identity,policy,timeoutMs=2000){
     return check(identity,policy,timeoutMs,true);
   }
-  return Object.freeze({view,reply,preflight,requestConfirmation,respond});
+  async function executeSimulation(actor,confirmationID){
+    const job=confirmed;
+    if(!job||job.confirmationID!==confirmationID||actor?.binding!==binding||
+       actor.customerID!==job.customerID)return {status:'inactive'};
+    if(job.busy)return {status:'in_progress'};
+    if(job.result&&job.result.status!=='unknown')return {...job.result};
+    job.busy=true;
+    try{
+      // After dispatch even a lost reply may represent a completed operation.
+      if(!job.sent){
+        if(now()>=job.expiresAt)return {status:'expired'};
+        const verifier=createActionDraft(registry,id,binding,{initial:job.request.params,now});
+        const resolve=async options=>{
+          const current=await job.identity(options);
+          return current?.customerID===job.customerID?current:null;
+        };
+        const check=await verifier.preflight(resolve,job.policy,job.timeoutMs);
+        if(check.status!=='eligible'){
+          if(check.status!=='unavailable')job.result=check;
+          return {...check};
+        }
+        if(now()>=job.expiresAt)return {status:'expired'};
+        if(actor.binding!==binding||actor.customerID!==job.customerID)return {status:'inactive'};
+      }
+      const method=job.sent?'lookup':'submit';
+      job.sent=true;
+      const response=MockActionAdapter.prototype[method].call(simulation,job.request);
+      job.result=registry.validateResult(id,response);
+    }catch{
+      if(!job.sent)return {status:'unavailable'};
+      job.result={action:id,status:'unknown'};
+    }finally{job.busy=false;}
+    return {...job.result};
+  }
+  return Object.freeze({view,reply,preflight,requestConfirmation,respond,executeSimulation});
 }

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- [模拟执行与幂等控制](docs/customer-action-contract.md#57-模拟执行与幂等控制)支持确认后重新校验、同一确认防重及回执丢失后只查不重提。默认关闭，仅使用内存模拟适配器。
+
 - [客户二次确认](docs/customer-action-contract.md#56-客户二次确认)支持预检后生成一次性确认卡、修改后重新预检、取消与过期。确认仅表示客户意愿，不执行业务操作。
 
 - [操作预检](docs/customer-action-contract.md#55-操作预检与权限校验)支持 Node 与 PHP 宿主只读检查办理权限、目标归属和业务状态。预检通过不会执行操作。

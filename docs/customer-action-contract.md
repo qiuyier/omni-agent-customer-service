@@ -1,4 +1,4 @@
-# 客户业务操作注册（5.1–5.6）
+# 客户业务操作注册（5.1–5.7）
 
 接入方在自己的服务端声明可以提供哪些业务操作。每个宿主独立组装目录，不依赖 CRMEB、数据库或模型。与[只读查询](customer-read-contract.md)分开：查维修进度是查询，预约维修是操作。即使操作已启用，也不表示某位客户有权限办理。
 
@@ -263,7 +263,46 @@ $result = $draft->respond($currentActor, $repliedCardID, $message);
 - 到期返回 expired；卡号错误、重复确认或身份不符返回 inactive。过期但草稿仍有效时可以重新预检。直接调用 reply 或开始新预检也会作废旧卡。身份变化时宿主应销毁草稿。
 - 这里只提供服务端接入方法，不自动接管聊天。confirmed 不是授权凭证，更不是办理成功；未来执行前仍须重新验证权限和业务状态。
 
+## 5.7 模拟执行与幂等控制
+
+只供虚构数据离线演练。默认未开启，不能传入任意业务写函数。示例沿用 5.5 的策略和 5.6 的消息关联，resolveSession、authorize、lookup 必须读取**当前**身份、权限和记录，不能固定返回出卡时的快照。模拟测试用内存数据提供这些读取。
+
+~~~js
+import {MockActionAdapter} from './integrations/host-kit/mock-action-adapter.mjs';
+const simulation = new MockActionAdapter();
+const draft = createActionDraft(registry, 'repair.reschedule', binding, {
+  initial: {ticket:'T1'}, simulation
+});
+const card = await draft.requestConfirmation(resolveSession, policy);
+// 展示卡片，收到客户回复后：
+const answer = draft.respond(currentActor, repliedCardID, message);
+if (answer.status === 'confirmed') {
+  const result = await draft.executeSimulation(currentActor, repliedCardID);
+}
+~~~
+
+~~~php
+$simulation = new \OmniChat\MockActionAdapter();
+$draft = new \OmniChat\ActionDraft($registry, 'repair.reschedule', $binding, [
+    'initial'=>['ticket'=>'T1'], 'simulation'=>$simulation
+]);
+$card = $draft->requestConfirmation($resolveSession, $policy);
+// 展示卡片，收到客户回复后：
+$answer = $draft->respond($currentActor, $repliedCardID, $message);
+if ($answer['status']==='confirmed') {
+    $result = $draft->executeSimulation($currentActor, $repliedCardID);
+}
+~~~
+
+- 确认不自动提交。宿主须保留同一草稿实例并传入实时可信 actor。只有匹配本人、会话及已确认卡号才能进入模拟执行；参数取自已确认的服务端草稿，不接受额外参数。卡片到期后不得首次提交。
+- 首次提交前按原策略重新运行 5.5。权限撤销、记录不可见、状态不允许或身份失效会终止该次办理，不能在条件恢复后复用旧同意。提交前 unavailable 可以在有效期内再次调用，仍须重做校验。
+- 同一卡号正在处理时重复调用返回 in_progress。模拟适配器以卡号为幂等键，核对操作、身份、绑定及参数，同键不同内容拒绝复用。成功和明确失败按 5.2 返回，重复请求只取原结果。
+- 构造参数 success（默认）模拟成功，reject 模拟明确拒绝，lost_response 模拟已生效但响应丢失，unresolved 模拟一直无法核实。提交后异常返回 unknown；再次调用同一 executeSimulation **只查原回执**，即使过期也不重新提交。无法核实时保持 unknown，不应提示客户重新办理。
+- 仅在当前内存实例内去重，不跨新确认卡、进程或重启；宿主结束演练时释放草稿和模拟适配器。模拟回执不表示真实业务成功。接入真实业务前，还需要业务侧持久化去重、原子权限与状态校验、可核对的回执和故障恢复。
+
 ## 离线验收
+
+[模拟执行测试](../integrations/customer-action-contract/execution.test.mjs)与 [PHP 验收](../integrations/customer-action-contract/execution-test.php)共享 [16 个场景](../integrations/customer-action-contract/execution.json)，核对提交与模拟生效次数，另测同键参数冲突。
 
 [二次确认测试](../integrations/customer-action-contract/confirmation.test.mjs)覆盖两端共享的 16 个场景，另测 Node 预检乱序返回。
 

@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace OmniChat;
 require_once __DIR__.'/CustomerAction.php';
+require_once __DIR__.'/MockActionAdapter.php';
 
 final class ActionDraft
 {
@@ -18,6 +19,8 @@ final class ActionDraft
     private int $revision=0;
     private string $title;
     private ?array $pending=null;
+    private ?array $confirmed=null;
+    private ?MockActionAdapter $simulation;
 
     private function invalidate(): void
     {
@@ -29,6 +32,7 @@ final class ActionDraft
     {
         $entry=$registry->findEnabled($id);
         if (!$entry || trim($binding)==='') throw new \InvalidArgumentException('invalid draft');
+        $this->simulation=$options['simulation']??null;
         $this->registry=$registry;
         $this->title=$entry['title'];
         $this->id=$id;
@@ -149,6 +153,11 @@ final class ActionDraft
         if ($this->now()>=$card['expiresAt']) return ['status'=>'expired'];
         if ($this->view($this->binding)['status']!=='ready') return ['status'=>'inactive'];
         if (preg_match('/^(确认|确认办理)[。！!]?$/uD',trim($content))) {
+            if ($this->simulation) {
+                $request=['key'=>$confirmationID,'action'=>$this->id,'customerID'=>$card['customerID'],
+                    'binding'=>$this->binding,'params'=>(array)$this->state['params']];
+                $this->confirmed=$card+['request'=>$request,'busy'=>false,'sent'=>false];
+            }
             $this->state=null;
             return ['status'=>'confirmed','prompt'=>'已收到您的确认，尚未实际办理。'];
         }
@@ -160,6 +169,45 @@ final class ActionDraft
     public function requestConfirmation(callable $identity,array $policy,int $timeoutMs=2000): array
     {
         return $this->check($identity,$policy,$timeoutMs,true);
+    }
+
+    public function executeSimulation(?array $actor,string $confirmationID): array
+    {
+        $job=&$this->confirmed;
+        if (!$job || $job['confirmationID']!==$confirmationID || ($actor['binding']??null)!==$this->binding ||
+            ($actor['customerID']??null)!==$job['customerID']) return ['status'=>'inactive'];
+        if ($job['busy']) return ['status'=>'in_progress'];
+        if (isset($job['result']) && $job['result']['status']!=='unknown') return $job['result'];
+        $job['busy']=true;
+        try {
+            // After dispatch even a lost reply may represent a completed operation.
+            if (!$job['sent']) {
+                if ($this->now()>=$job['expiresAt']) return ['status'=>'expired'];
+                $verifier=new self($this->registry,$this->id,$this->binding,[
+                    'initial'=>$job['request']['params'],'now'=>$this->clock
+                ]);
+                $resolve=static function($budget) use ($job) {
+                    $current=$job['identity']($budget);
+                    return ($current['customerID']??null)===$job['customerID']?$current:null;
+                };
+                $check=$verifier->preflight($resolve,$job['policy'],$job['timeoutMs']);
+                if ($check['status']!=='eligible') {
+                    if ($check['status']!=='unavailable') $job['result']=$check;
+                    return $check;
+                }
+                if ($this->now()>=$job['expiresAt']) return ['status'=>'expired'];
+            }
+            $method=$job['sent']?'lookup':'submit';
+            $job['sent']=true;
+            $response=$this->simulation->$method($job['request']);
+            $job['result']=$this->registry->validateResult($this->id,$response);
+        } catch (\Throwable $ignored) {
+            if (!$job['sent']) return ['status'=>'unavailable'];
+            $job['result']=['action'=>$this->id,'status'=>'unknown'];
+        } finally {
+            $job['busy']=false;
+        }
+        return $job['result'];
     }
 
     private function check(callable $identity,array $policy,int $timeoutMs,bool $show): array
@@ -213,7 +261,10 @@ final class ActionDraft
             if ($record['customerID']!==$customerID || $record['reference']!==$reference) return ['status'=>'not_visible'];
             if (!is_string($record['state']??null) || trim($record['state'])==='') return ['status'=>'unavailable'];
             if (!in_array($record['state'],$allowed,true)) return ['status'=>'blocked'];
-            return $show?$this->preview($customerID):['status'=>'eligible'];
+            if (!$show) return ['status'=>'eligible'];
+            $card=$this->preview($customerID);
+            if ($this->simulation) $this->pending+=compact('identity','policy','timeoutMs');
+            return $card;
         } catch (\Throwable $ignored) {
             return ['status'=>'unavailable'];
         }

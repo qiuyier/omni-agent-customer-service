@@ -1,0 +1,18 @@
+[
+  ["normal","success","succeeded","succeeded",1,1],
+  ["disabled","success","inactive","inactive",0,0],
+  ["cancel","success","inactive","inactive",0,0],
+  ["edit","success","inactive","inactive",0,0],
+  ["expired","success","expired","expired",0,0],
+  ["during","success","expired","expired",0,0],
+  ["logout","success","inactive","inactive",0,0],
+  ["switch","success","inactive","inactive",0,0],
+  ["revoked","success","forbidden","forbidden",0,0],
+  ["missing","success","not_visible","not_visible",0,0],
+  ["owner","success","not_visible","not_visible",0,0],
+  ["closed","success","blocked","blocked",0,0],
+  ["temporary","success","unavailable","succeeded",1,1],
+  ["rejected","reject","failed","failed",1,0],
+  ["lost","lost_response","unknown","succeeded",1,1],
+  ["unresolved","unresolved","unknown","unknown",1,0]
+]
