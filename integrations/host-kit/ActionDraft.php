@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace OmniChat;
 require_once __DIR__.'/CustomerAction.php';
 require_once __DIR__.'/MockActionAdapter.php';
+require_once __DIR__.'/SimulationJournal.php';
 
 final class ActionDraft
 {
@@ -20,7 +21,8 @@ final class ActionDraft
     private string $title;
     private ?array $pending=null;
     private ?array $confirmed=null;
-    private ?MockActionAdapter $simulation;
+    /** @var MockActionAdapter|SimulationJournal|null */
+    private $simulation;
 
     private function invalidate(): void
     {
@@ -33,6 +35,9 @@ final class ActionDraft
         $entry=$registry->findEnabled($id);
         if (!$entry || trim($binding)==='') throw new \InvalidArgumentException('invalid draft');
         $this->simulation=$options['simulation']??null;
+        if ($this->simulation!==null && !($this->simulation instanceof MockActionAdapter) && !($this->simulation instanceof SimulationJournal)) {
+            throw new \InvalidArgumentException('invalid simulation');
+        }
         $this->registry=$registry;
         $this->title=$entry['title'];
         $this->id=$id;
@@ -156,6 +161,10 @@ final class ActionDraft
             if ($this->simulation) {
                 $request=['key'=>$confirmationID,'action'=>$this->id,'customerID'=>$card['customerID'],
                     'binding'=>$this->binding,'params'=>(array)$this->state['params']];
+                if ($this->simulation instanceof SimulationJournal) {
+                    try { $this->simulation->confirm($request,$card['policy']['target'],$card['expiresAt']); }
+                    catch (\Throwable $ignored) { return ['status'=>'unavailable']; }
+                }
                 $this->confirmed=$card+['request'=>$request,'busy'=>false,'sent'=>false];
             }
             $this->state=null;
@@ -176,6 +185,10 @@ final class ActionDraft
         $job=&$this->confirmed;
         if (!$job || $job['confirmationID']!==$confirmationID || ($actor['binding']??null)!==$this->binding ||
             ($actor['customerID']??null)!==$job['customerID']) return ['status'=>'inactive'];
+        if ($this->simulation instanceof SimulationJournal) {
+            return self::recoverSimulation($this->registry,$this->simulation,$actor,$confirmationID,
+                $job['identity'],$job['policy'],$job['timeoutMs'],$this->clock);
+        }
         if ($job['busy']) return ['status'=>'in_progress'];
         if (isset($job['result']) && $job['result']['status']!=='unknown') return $job['result'];
         $job['busy']=true;
@@ -208,6 +221,21 @@ final class ActionDraft
             $job['busy']=false;
         }
         return $job['result'];
+    }
+
+    public static function recoverSimulation(CustomerAction $registry,SimulationJournal $journal,?array $actor,
+        string $key,callable $identity,array $policy,int $timeoutMs=2000,?callable $now=null): array
+    {
+        $now=$now??static fn()=>(int)(microtime(true)*1000);
+        $verify=static function($initial) use ($registry,$policy,$actor,$now,$identity,$timeoutMs) {
+            $verifier=new self($registry,$policy['action'],$actor['binding'],['initial'=>$initial,'now'=>$now]);
+            $resolve=static function($budget) use ($identity,$actor) {
+                $current=$identity($budget);
+                return ($current['customerID']??null)===$actor['customerID']?$current:null;
+            };
+            return $verifier->preflight($resolve,$policy,$timeoutMs);
+        };
+        return $journal->run($registry,$actor,$key,$policy,$verify,$now);
     }
 
     private function check(callable $identity,array $policy,int $timeoutMs,bool $show): array

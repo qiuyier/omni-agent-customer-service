@@ -1,3 +1,4 @@
+import {SimulationJournal} from './simulation-journal.mjs';
 import {MockActionAdapter} from './mock-action-adapter.mjs';
 import {randomUUID} from 'node:crypto';
 
@@ -17,7 +18,7 @@ function parse(field,value){
 }
 
 export function createActionDraft(registry,id,binding,{labels={},initial={},now=Date.now,simulation=null}={}){
-  if(simulation!==null&&!(simulation instanceof MockActionAdapter))throw TypeError('invalid simulation');
+  if(simulation!==null&&!(simulation instanceof MockActionAdapter)&&!(simulation instanceof SimulationJournal))throw TypeError('invalid simulation');
   let confirmed=null;
   const entry=registry.findEnabled(id);
   if(!entry||typeof binding!=='string'||!binding.trim())throw TypeError('invalid draft');
@@ -171,6 +172,10 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
     if(typeof content==='string'&&/^(确认|确认办理)[。！!]?$/u.test(content.trim())){
       if(simulation){
         const request={key:confirmationID,action:id,customerID:card.customerID,binding,params:state.params};
+        if(simulation instanceof SimulationJournal){
+          try{simulation.confirm(request,card.policy.target,card.expiresAt);}
+          catch{return {status:'unavailable'};}
+        }
         confirmed={...card,request,busy:false,sent:false};
       }
       state=null;
@@ -191,6 +196,9 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
     const job=confirmed;
     if(!job||job.confirmationID!==confirmationID||actor?.binding!==binding||
        actor.customerID!==job.customerID)return {status:'inactive'};
+    if(simulation instanceof SimulationJournal){
+      return recoverSimulation(registry,simulation,actor,confirmationID,job.identity,job.policy,job.timeoutMs,now);
+    }
     if(job.busy)return {status:'in_progress'};
     if(job.result&&job.result.status!=='unknown')return {...job.result};
     job.busy=true;
@@ -222,4 +230,18 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
     return {...job.result};
   }
   return Object.freeze({view,reply,preflight,requestConfirmation,respond,executeSimulation});
+}
+
+// A fresh process must supply live host callbacks; none are serialized.
+export function recoverSimulation(registry,journal,actor,key,identity,policy,timeoutMs=2000,now=Date.now){
+  if(!(journal instanceof SimulationJournal))throw TypeError('invalid journal');
+  const {customerID,binding}=actor??{};
+  const verify=initial=>{
+    const verifier=createActionDraft(registry,policy.action,binding,{initial,now});
+    return verifier.preflight(async options=>{
+      const current=await identity(options);
+      return current?.customerID===customerID?current:null;
+    },policy,timeoutMs);
+  };
+  return journal.run(registry,actor,key,policy,verify,now);
 }

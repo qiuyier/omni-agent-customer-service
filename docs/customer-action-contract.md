@@ -1,4 +1,4 @@
-# 客户业务操作注册（5.1–5.7）
+# 客户业务操作注册（5.1–5.8）
 
 接入方在自己的服务端声明可以提供哪些业务操作。每个宿主独立组装目录，不依赖 CRMEB、数据库或模型。与[只读查询](customer-read-contract.md)分开：查维修进度是查询，预约维修是操作。即使操作已启用，也不表示某位客户有权限办理。
 
@@ -300,6 +300,45 @@ if ($answer['status']==='confirmed') {
 - 构造参数 success（默认）模拟成功，reject 模拟明确拒绝，lost_response 模拟已生效但响应丢失，unresolved 模拟一直无法核实。提交后异常返回 unknown；再次调用同一 executeSimulation **只查原回执**，即使过期也不重新提交。无法核实时保持 unknown，不应提示客户重新办理。
 - 仅在当前内存实例内去重，不跨新确认卡、进程或重启；宿主结束演练时释放草稿和模拟适配器。模拟回执不表示真实业务成功。接入真实业务前，还需要业务侧持久化去重、原子权限与状态校验、可核对的回执和故障恢复。
 
+## 5.8 操作记录持久化与故障恢复
+
+本地模拟可选 [SQLite 表结构](../integrations/host-kit/simulation-journal.sql)。仅在新建的独立空库执行一次，每个实例使用自己的专用连接，指向同一台机器上的同一文件，不嵌套事务。确认号、客户标识、绑定、参数及结果以明文保留，**仅用虚构资料**。不要使用真实登录令牌、业务库或网络共享文件。默认不启用，不修改客服主库。
+
+把 5.7 示例的 simulation 替换成下列实例。首次确认后照常调用 executeSimulation；宿主重启后可按原卡号调用恢复入口，无需重建确认卡。两者使用同一套处理逻辑。
+
+~~~js
+import {DatabaseSync} from 'node:sqlite';
+import {SimulationJournal} from './integrations/host-kit/simulation-journal.mjs';
+import {recoverSimulation} from './integrations/host-kit/action-draft.mjs';
+
+const simulation = new SimulationJournal(new DatabaseSync(labFile));
+// 重启后，由宿主提供当前登录身份、原卡号和可信策略：
+const result = await recoverSimulation(registry, simulation, currentActor,
+  repliedCardID, resolveSession, policy);
+~~~
+
+~~~php
+require_once 'integrations/host-kit/ActionDraft.php';
+$simulation = new \OmniChat\SimulationJournal(new PDO('sqlite:'.$labFile));
+$result = \OmniChat\ActionDraft::recoverSimulation($registry, $simulation,
+    $currentActor, $repliedCardID, $resolveSession, $policy);
+~~~
+
+- respond 先保存已确认快照，成功后才返回 confirmed。写入失败返回 unavailable，不派发。仅已确认记录可恢复；不保存聊天、未确认草稿或回调。宿主负责保存卡号关联、恢复时重新装配可信策略并主动调用，不自动扫描重放。
+- 读取要求卡号、客户、会话绑定、操作及目标字段匹配。未提交的记录按保存参数重新预检，并在取得写锁后检查期限。预检暂时不可用允许重查；明确拒绝、过期和未知结果不会重新执行。已完成记录只返回原结果。
+- 写事务使用 BEGIN IMMEDIATE，竞争者取得锁后重读结果。模拟生效记录与回执同事务提交；提交前崩溃会一起回滚，提交后丢失回复只需取回原回执。第二个构造参数可指定 5.7 的模拟模式，确认后以库内模式为准。
+- 边界：只对同一确认号、同一 SQLite 文件内的模拟操作防重。预检在写锁外，不代表外部业务状态已锁定。不同卡号、跨机器服务以及真实外部 API 的副作用不在本轮保证范围内。
+
+### 5.8 独立库验收
+
+[进程级测试](../integrations/customer-action-contract/journal.test.mjs)使用 Node 24+、PHP CLI 和 PDO SQLite。每个用例新建临时目录与数据库，结束后清理，不读取业务数据库配置。
+
+~~~sh
+node --test integrations/customer-action-contract/journal.test.mjs
+~~~
+
+本轮 4 个 Node 和 4 个 PHP 子进程同时竞争，8 个结果的回执一致，模拟生效 1 次。分别在写入效果但未提交、已提交但未返回时强制终止子进程，恢复前后生效数分别为 0→1、1→1。另验证只读库确认失败、身份隔离、过期、权限撤销、明确失败和未知结果。
+
 ## 离线验收
 
 [模拟执行测试](../integrations/customer-action-contract/execution.test.mjs)与 [PHP 验收](../integrations/customer-action-contract/execution-test.php)共享 [16 个场景](../integrations/customer-action-contract/execution.json)，核对提交与模拟生效次数，另测同键参数冲突。
@@ -312,7 +351,7 @@ if ($answer['status']==='confirmed') {
 
 [40 条意图样本](../integrations/customer-action-contract/intent-cases.json)在两端共用，模型部分采用固定返回值，不代表真实模型准确率。
 
-在仓库根目录使用 Node 24+ 和 PHP CLI 7.4+：
+在仓库根目录使用 Node 24+ 和 PHP CLI 7.4+（含 PDO SQLite）：
 
 ~~~sh
 node --test integrations/customer-action-contract/*.test.mjs integrations/customer-read-contract/registry.test.mjs
