@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- [业务操作协议](docs/customer-action-contract.md)支持参数声明、必填项检查和五种宿主结果校验，仍不执行业务操作。
+
 - 新增[通用业务操作注册](docs/customer-action-contract.md)：Node 与 PHP 支持宿主独立声明、默认关闭、按 ID 查阅启用项及配置校验。尚不执行业务操作。
 
 - 修复[同会话并发查询乱序](docs/customer-read-contract.md#同会话并发乱序验收)：Node 和 PHP 宿主按会话顺序处理查询消息，防止迟到结果覆盖改口或撤回后的上下文，不同客户仍可并行查询。
