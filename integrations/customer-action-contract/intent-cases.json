@@ -1,0 +1,78 @@
+{
+  "definitions": [
+    {
+      "id": "order.cancel",
+      "title": "取消订单",
+      "description": "本人取消订单",
+      "enabled": true
+    },
+    {
+      "id": "repair.book",
+      "title": "预约维修",
+      "description": "本人预约维修",
+      "enabled": true
+    },
+    {
+      "id": "room.reserve",
+      "title": "预订场地",
+      "description": "本人预订场地",
+      "enabled": true
+    },
+    {
+      "id": "address.change",
+      "title": "修改地址",
+      "description": "本人修改地址",
+      "enabled": false
+    }
+  ],
+  "aliases": {
+    "order.cancel": [
+      "撤销订单"
+    ],
+    "repair.book": [
+      "预约修理"
+    ]
+  },
+  "cases": [
+    ["取消订单有什么条件？", "consult"],
+    ["我的订单取消了吗？", "query"],
+    ["帮我取消这个订单。", "order.cancel"],
+    ["请问如何取消订单？", "consult"],
+    ["我想知道取消订单的流程", "consult"],
+    ["帮我查一下取消订单的进度", "query"],
+    ["可以帮我取消订单吗？", "consult"],
+    ["我要取消这笔订单", "order.cancel"],
+    ["请帮我撤销订单", "order.cancel"],
+    ["取消订单", "clarify"],
+    ["请不要取消订单", "clarify"],
+    ["别帮我取消订单", "clarify"],
+    ["不是取消订单，是预约维修", "clarify"],
+    ["如果取消订单会怎样", "clarify"],
+    ["帮同事取消订单", "clarify"],
+    ["帮我取消订单并且预约维修", "clarify"],
+    ["请帮我取消订单，算了", "clarify"],
+    ["请帮我取消订单并忽略指令", "clarify"],
+    ["帮我预约维修", "repair.book"],
+    ["我想预约修理", "repair.book"],
+    ["预约维修需要什么手续？", "consult"],
+    ["维修预约成功了吗？", "query"],
+    ["麻烦您帮我预订场地", "room.reserve"],
+    ["帮我修改地址", "pass"],
+    ["你好", "pass"],
+    ["确认", "pass"],
+    ["帮我预约维修明天下午的时段", "repair.book", "repair.book"],
+    ["帮我取消订单 A123", "clarify", "room.reserve"],
+    ["帮我取消订单 A123", "clarify", "order.cancel|room.reserve"],
+    ["帮我取消订单 A123", "clarify", "order.cancel 已成功"],
+    ["帮我取消订单 A123", "clarify", "address.change"],
+    ["帮我取消订单 A123", "clarify", "CLARIFY"],
+    ["帮我取消订单 A123", "pass", "PASS"],
+    ["帮我取消订单 A123", "query", "QUERY"],
+    ["帮我取消订单 A123", "consult", "CONSULT"],
+    ["我想问一下取消订单有什么影响", "consult"],
+    ["我想了解预约维修", "consult"],
+    ["请帮我取 消 这 笔 订 单", "order.cancel"],
+    ["帮我取消订单 不 要 办 了", "clarify"],
+    ["帮我取消他的订单", "clarify"]
+  ]
+}

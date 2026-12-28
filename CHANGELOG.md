@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- [业务操作意图识别](docs/customer-action-contract.md)支持区分咨询、状态查询和办理请求，Node 与 PHP 共用中文规则，模型兜底可选，不执行业务操作。
+
 - [业务操作协议](docs/customer-action-contract.md)支持参数声明、必填项检查和五种宿主结果校验，仍不执行业务操作。
 
 - 新增[通用业务操作注册](docs/customer-action-contract.md)：Node 与 PHP 支持宿主独立声明、默认关闭、按 ID 查阅启用项及配置校验。尚不执行业务操作。
