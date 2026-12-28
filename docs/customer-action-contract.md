@@ -1,4 +1,4 @@
-# 客户业务操作注册（5.1–5.8）
+# 客户业务操作注册（5.1–5.9）
 
 接入方在自己的服务端声明可以提供哪些业务操作。每个宿主独立组装目录，不依赖 CRMEB、数据库或模型。与[只读查询](customer-read-contract.md)分开：查维修进度是查询，预约维修是操作。即使操作已启用，也不表示某位客户有权限办理。
 
@@ -339,7 +339,36 @@ node --test integrations/customer-action-contract/journal.test.mjs
 
 本轮 4 个 Node 和 4 个 PHP 子进程同时竞争，8 个结果的回执一致，模拟生效 1 次。分别在写入效果但未提交、已提交但未返回时强制终止子进程，恢复前后生效数分别为 0→1、1→1。另验证只读库确认失败、身份隔离、过期、权限撤销、明确失败和未知结果。
 
+## 5.9 办理结果反馈与进度查询
+
+接入点位于宿主服务端。执行返回时使用 feedback 生成客户提示；后续消息在 5.3 办理意图识别**之前**先交给进度查询。只有 kind=pass 才继续其他路由；kind=progress 时回复 prompt 并结束本轮，不能再转给模型、创建草稿或调用执行/恢复入口。确认卡按钮仍按 5.6 关联处理。
+
+~~~js
+import {actionFeedback,createActionProgress} from './integrations/host-kit/action-progress.mjs';
+// readDB 是 5.8 同一模拟文件的独立只读连接，aliases 与 5.3 共用。
+const progress = createActionProgress(registry, readDB, {aliases});
+const feedback = actionFeedback(registry, expectedAction, executionResult);
+// 后续客户消息：
+const answer = progress(currentActor, message);
+if (answer.kind === 'progress') return answer.prompt;
+~~~
+
+~~~php
+require_once 'integrations/host-kit/ActionProgress.php';
+$progress = \OmniChat\ActionProgress::create($registry, $readDB, $aliases);
+$feedback = \OmniChat\ActionProgress::feedback($registry, $expectedAction, $executionResult);
+$answer = $progress($currentActor, $message);
+if ($answer['kind']==='progress') return $answer['prompt'];
+~~~
+
+- expectedAction 来自宿主确认上下文，currentActor 必须是服务端实时验证的 customerID 和 binding。使用支持 json_extract 的 SQLite，建议专用只读连接（PHP 可设置 PRAGMA query_only=ON）。仅查询当前客户、当前绑定下已确认的模拟记录，不接管聊天入口、不接真实业务库。
+- “刚才办好了吗”“最近那笔办理成功了吗”按匹配范围内的最新确认记录回答；“现在处理到哪了”若有多笔则追问。支持操作标题、宿主别名及“编号 T1 的办理结果”等说法。编号取自预检目标字段，支持 1–64 位 ASCII 字母、数字及点、下划线、连字符，以字母或数字开头，不是内部卡号。多项目、混合重办请求需澄清，不猜测、不自动重办。
+- succeeded、failed、pending、unknown 分别表示成功、失败、处理中、待核实。确认已保存但尚未执行时说明正在等待处理，不承诺已受理；未执行且确认过期时说明未办理。异常、无效回执和结果不确定时不建议重新提交。回执丢失后若库内已有成功结果，只读查询可返回该结果。
+- clarify、not_found、inactive 分别提示补充条件、未找到记录、需要登录。客户提示不包含参数、内部编号、回执、错误码或原始异常。查询不会改变记录状态，无法单靠查询解决持续未知的结果。
+
 ## 离线验收
+
+[进度与反馈测试](../integrations/customer-action-contract/progress.test.mjs)使用 5.8 临时库，核对 Node/PHP 共享问句、返回文案、身份隔离和重问行为，在只读模式下比对查询前后的操作记录及模拟生效记录。
 
 [模拟执行测试](../integrations/customer-action-contract/execution.test.mjs)与 [PHP 验收](../integrations/customer-action-contract/execution-test.php)共享 [16 个场景](../integrations/customer-action-contract/execution.json)，核对提交与模拟生效次数，另测同键参数冲突。
 
