@@ -1,4 +1,4 @@
-# 客户业务操作注册（5.1–5.5）
+# 客户业务操作注册（5.1–5.6）
 
 接入方在自己的服务端声明可以提供哪些业务操作。每个宿主独立组装目录，不依赖 CRMEB、数据库或模型。与[只读查询](customer-read-contract.md)分开：查维修进度是查询，预约维修是操作。即使操作已启用，也不表示某位客户有权限办理。
 
@@ -233,7 +233,39 @@ $result = $draft->preflight($resolveSession, [
 
 第三个参数为总预算（默认 2000 毫秒，范围 1–10000）。Node 的 options 为 {signal, timeoutMs}，PHP 用关联数组表示输入和结果，options 直接传剩余毫秒数。宿主需配置下游超时并响应取消，尤其 PHP 同步调用不能强制中断，超时返回的结果会被丢弃。预检不续期、不缓存、不写业务数据。将来执行时仍须在业务侧原子复核权限、归属和最新状态。
 
+## 5.6 客户二次确认
+
+需要让客户核对时，直接调用 requestConfirmation，内部会重新执行 5.5，不接受客户端传入的 eligible。只有通过预检才返回 awaiting_confirmation、prompt、confirmationID 和 expiresAt（毫秒时间戳）；其他状态沿用 5.5。普通 preflight 不生成卡。
+
+~~~js
+const card = await draft.requestConfirmation(resolveSession, policy);
+if (card.status === 'awaiting_confirmation') {
+  // 宿主向本人展示 prompt 和截止时间，将消息与 confirmationID 关联。
+  await showCard(card);
+}
+// 后续收到对应回复时，currentActor 来自服务端实时登录态：
+const result = draft.respond(currentActor, repliedCardID, message);
+~~~
+
+~~~php
+$card = $draft->requestConfirmation($resolveSession, $policy);
+if ($card['status']==='awaiting_confirmation') {
+    $showCard($card);
+}
+// 后续处理回复，登出时 currentActor 为 null：
+$result = $draft->respond($currentActor, $repliedCardID, $message);
+~~~
+
+- 卡片按声明展示操作标题及已填写的参数。宿主应按纯文本渲染，仅展示给本人，避免记录原文或收集凭证。有效期为 2 分钟，最多到草稿过期时间，不延长草稿寿命。
+- 宿主将按钮或引用回复绑定到**实际展示的卡片**，不能用最新卡号替代旧回复的卡号。无法可靠关联时请客户重新核对。当前 actor 必须包含与预检一致的 customerID、binding，不能由客户提供。
+- 只有独立的“确认”或“确认办理”（可带一个句号或感叹号）返回 confirmed 并关闭草稿；“取消”等返回 cancelled 并关闭草稿。两者均不写入业务系统，也不持久化确认。
+- “编号改成T2”等修改沿用 5.4，返回 ready 后需重新调用 requestConfirmation 并展示新内容。含糊、否定或无效回复返回 clarify，不算同意。只要匹配卡号，该卡就会被消耗，不能再次确认。
+- 到期返回 expired；卡号错误、重复确认或身份不符返回 inactive。过期但草稿仍有效时可以重新预检。直接调用 reply 或开始新预检也会作废旧卡。身份变化时宿主应销毁草稿。
+- 这里只提供服务端接入方法，不自动接管聊天。confirmed 不是授权凭证，更不是办理成功；未来执行前仍须重新验证权限和业务状态。
+
 ## 离线验收
+
+[二次确认测试](../integrations/customer-action-contract/confirmation.test.mjs)覆盖两端共享的 16 个场景，另测 Node 预检乱序返回。
 
 [预检共享用例](../integrations/customer-action-contract/preflight.json)用虚构订单和维修记录验证两端的状态及授权、读取次数；[测试入口](../integrations/customer-action-contract/preflight.test.mjs)还检查迟到的授权结果和重复预检。
 

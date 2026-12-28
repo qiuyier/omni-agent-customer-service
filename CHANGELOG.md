@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- [客户二次确认](docs/customer-action-contract.md#56-客户二次确认)支持预检后生成一次性确认卡、修改后重新预检、取消与过期。确认仅表示客户意愿，不执行业务操作。
+
 - [操作预检](docs/customer-action-contract.md#55-操作预检与权限校验)支持 Node 与 PHP 宿主只读检查办理权限、目标归属和业务状态。预检通过不会执行操作。
 
 - [办理草稿](docs/customer-action-contract.md#54-多轮参数收集)支持按必填项追问、一次补充多项、中途修改和取消；Node 与 PHP 均只收集参数，不执行业务。

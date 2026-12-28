@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+
 // One instance per server-side draft, never populated from client history.
 const cancel=/^(取消|取消办理|取消本次办理|取消这次办理|我不办了|不用了|算了|不办了|先不办了|放弃办理)$/u;
 const unclear=/[?？]|取消|确认|算了|不办|不要办|不要了|我想|我要|请帮|帮我|请问|怎么|如何|查一下|换话题|转人工|改天再说|你好|谢谢|还是|或者|吗$/u;
@@ -27,6 +29,11 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
     names.set(label,key);
   }
   let state=registry.prepare(id,initial),last=null,until=now()+300000;
+  let pending=null,revision=0;
+  function invalidate(){
+    pending=null;
+    return ++revision;
+  }
   function view(scope){
     if(scope!==binding)return {status:'inactive'};
     if(!state||now()>=until){
@@ -40,6 +47,7 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
   function reply(scope,content){
     const snapshot=view(scope);
     if(snapshot.status==='inactive')return snapshot;
+    invalidate();
     const retry=()=>({...snapshot,status:'clarify',prompt:'请明确要补充或修改的字段和值。'});
     if(typeof content!=='string'||!content.isWellFormed()||Buffer.byteLength(content)>4000)return retry();
     const text=content.trim().replace(/[。！!]+$/u,'').trim();
@@ -74,7 +82,9 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
     return view(scope);
   }
   // The binding is resolved by the host, never taken from the customer message.
-  async function preflight(identity,policy,timeoutMs=2000){
+  async function check(identity,policy,timeoutMs,show){
+    const version=invalidate();
+    let customerID;
     const field=fields.get(policy?.target);
     if(typeof identity!=='function'||policy?.action!==id||!field?.required||
        !['string','enum'].includes(field.type)||typeof policy.authorize!=='function'||
@@ -93,13 +103,13 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
     const expired=()=>controller.signal.aborted||remaining()<=0;
     const current=(actor,customerID)=>{
       return actor?.binding===binding&&actor.customerID===customerID&&
-        original===state&&view(binding).status==='ready'&&!expired();
+        version===revision&&original===state&&view(binding).status==='ready'&&!expired();
     };
     async function inspect(){
       const actor=await identity(options());
-      const customerID=actor?.customerID;
+      customerID=actor?.customerID;
       if(actor?.binding!==binding||typeof customerID!=='string'||!customerID.trim()||
-         original!==state||expired())return 'inactive';
+         version!==revision||original!==state||expired())return 'inactive';
       const draft=view(binding);
       if(draft.status!=='ready')return draft.status;
       const reference=draft.params[target];
@@ -123,10 +133,47 @@ export function createActionDraft(registry,id,binding,{labels={},initial={},now=
       });
       const status=await Promise.race([inspect(),deadline]);
       if(expired()){controller.abort();return {status:'unavailable'};}
-      if(original!==state||view(binding).status==='inactive')return {status:'inactive'};
+      if(version!==revision||original!==state||view(binding).status==='inactive')return {status:'inactive'};
+      if(show&&status==='eligible')return preview(customerID);
       return {status};
     }catch{return {status:'unavailable'};}
     finally{clearTimeout(timer);}
   }
-  return Object.freeze({view,reply,preflight});
+  function preview(customerID){
+    const expiresAt=Math.min(until,now()+120000);
+    const confirmationID=randomUUID();
+    pending={customerID,confirmationID,expiresAt};
+    const lines=['请核对办理内容：'+entry.title];
+    for(const [key,value] of Object.entries(state.params)){
+      const shown=typeof value==='boolean'?(value?'是':'否'):JSON.stringify(value);
+      lines.push(titles.get(key)+'：'+shown);
+    }
+    lines.push('请在有效期内回复“确认办理”、发送“字段名改成新值”或回复“取消”。确认只记录意愿，不会实际办理。');
+    return {status:'awaiting_confirmation',confirmationID,expiresAt,prompt:lines.join('\n')};
+  }
+
+  // The host supplies the current trusted actor and the ID of the displayed card.
+  function respond(actor,confirmationID,content){
+    if(!pending||pending.confirmationID!==confirmationID)return {status:'inactive'};
+    const card=pending;
+    invalidate();
+    if(actor?.binding!==binding||actor.customerID!==card.customerID)return {status:'inactive'};
+    if(now()>=card.expiresAt)return {status:'expired'};
+    if(view(binding).status!=='ready')return {status:'inactive'};
+    if(typeof content==='string'&&/^(确认|确认办理)[。！!]?$/u.test(content.trim())){
+      state=null;
+      return {status:'confirmed',prompt:'已收到您的确认，尚未实际办理。'};
+    }
+    const result=reply(binding,content);
+    if(result.status==='clarify')return {status:'clarify',prompt:'未确认，请重新核对办理内容或明确要修改的字段。'};
+    return result;
+  }
+
+  function preflight(identity,policy,timeoutMs=2000){
+    return check(identity,policy,timeoutMs,false);
+  }
+  function requestConfirmation(identity,policy,timeoutMs=2000){
+    return check(identity,policy,timeoutMs,true);
+  }
+  return Object.freeze({view,reply,preflight,requestConfirmation,respond});
 }

@@ -16,12 +16,21 @@ final class ActionDraft
     private $clock;
     private int $until;
     private int $revision=0;
+    private string $title;
+    private ?array $pending=null;
+
+    private function invalidate(): void
+    {
+        $this->pending=null;
+        ++$this->revision;
+    }
 
     public function __construct(CustomerAction $registry,string $id,string $binding,array $options=[])
     {
         $entry=$registry->findEnabled($id);
         if (!$entry || trim($binding)==='') throw new \InvalidArgumentException('invalid draft');
         $this->registry=$registry;
+        $this->title=$entry['title'];
         $this->id=$id;
         $this->binding=$binding;
         $this->clock=$options['now']??null;
@@ -74,6 +83,7 @@ final class ActionDraft
     {
         $snapshot=$this->view($scope);
         if ($snapshot['status']==='inactive') return $snapshot;
+        $this->invalidate();
         $retry=['status'=>'clarify','prompt'=>'请明确要补充或修改的字段和值。']+$snapshot;
         if (strlen($content)>4000 || !preg_match('//u',$content)) return $retry;
         $text=trim(preg_replace('/[。！!]+$/uD','',trim($content)));
@@ -105,7 +115,6 @@ final class ActionDraft
         } catch (\InvalidArgumentException $e) {
             return $retry;
         }
-        ++$this->revision;
         $this->last=count($parts)===1?array_key_first($patch):null;
         $this->until=$this->now()+300000;
         return $this->view($scope);
@@ -114,6 +123,48 @@ final class ActionDraft
     /** Read-only assessment; never a permission token or an execution result. */
     public function preflight(callable $identity,array $policy,int $timeoutMs=2000): array
     {
+        return $this->check($identity,$policy,$timeoutMs,false);
+    }
+
+    private function preview(string $customerID): array
+    {
+        $expiresAt=min($this->until,$this->now()+120000);
+        $confirmationID=bin2hex(random_bytes(16));
+        $this->pending=compact('customerID','confirmationID','expiresAt');
+        $lines=['请核对办理内容：'.$this->title];
+        foreach ($this->state['params'] as $key=>$value) {
+            $shown=is_bool($value)?($value?'是':'否'):json_encode($value,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+            $lines[]=$this->titles[$key].'：'.$shown;
+        }
+        $lines[]='请在有效期内回复“确认办理”、发送“字段名改成新值”或回复“取消”。确认只记录意愿，不会实际办理。';
+        return ['status'=>'awaiting_confirmation','prompt'=>implode("\n",$lines)]+compact('confirmationID','expiresAt');
+    }
+
+    public function respond(?array $actor,string $confirmationID,string $content): array
+    {
+        $card=$this->pending;
+        if (!$card || $card['confirmationID']!==$confirmationID) return ['status'=>'inactive'];
+        $this->invalidate();
+        if (($actor['binding']??null)!==$this->binding || ($actor['customerID']??null)!==$card['customerID']) return ['status'=>'inactive'];
+        if ($this->now()>=$card['expiresAt']) return ['status'=>'expired'];
+        if ($this->view($this->binding)['status']!=='ready') return ['status'=>'inactive'];
+        if (preg_match('/^(确认|确认办理)[。！!]?$/uD',trim($content))) {
+            $this->state=null;
+            return ['status'=>'confirmed','prompt'=>'已收到您的确认，尚未实际办理。'];
+        }
+        $result=$this->reply($this->binding,$content);
+        if ($result['status']==='clarify') return ['status'=>'clarify','prompt'=>'未确认，请重新核对办理内容或明确要修改的字段。'];
+        return $result;
+    }
+
+    public function requestConfirmation(callable $identity,array $policy,int $timeoutMs=2000): array
+    {
+        return $this->check($identity,$policy,$timeoutMs,true);
+    }
+
+    private function check(callable $identity,array $policy,int $timeoutMs,bool $show): array
+    {
+        $this->invalidate();
         $target=$policy['target']??null;
         $field=is_string($target)?($this->fields[$target]??null):null;
         $allowed=$policy['allowedStates']??null;
@@ -161,7 +212,8 @@ final class ActionDraft
                 !is_string($record['reference']??null)) return ['status'=>'unavailable'];
             if ($record['customerID']!==$customerID || $record['reference']!==$reference) return ['status'=>'not_visible'];
             if (!is_string($record['state']??null) || trim($record['state'])==='') return ['status'=>'unavailable'];
-            return ['status'=>in_array($record['state'],$allowed,true)?'eligible':'blocked'];
+            if (!in_array($record['state'],$allowed,true)) return ['status'=>'blocked'];
+            return $show?$this->preview($customerID):['status'=>'eligible'];
         } catch (\Throwable $ignored) {
             return ['status'=>'unavailable'];
         }
