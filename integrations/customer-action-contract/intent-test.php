@@ -33,3 +33,13 @@ foreach ([null,static function(){throw new RuntimeException('private');},
     if ($recognize('帮我取消订单 A123')!==['kind'=>'clarify']) throw new RuntimeException('unsafe fallback');
 }
 echo count($data['cases'])." shared intent checks passed\n";
+foreach ($data['nominationChecks'] as [$text,$id,$kind]) {
+    $calls=0;
+    $recognize=ActionIntent::create($registry,$data['aliases'],static function() use (&$calls,$id) {
+        ++$calls;
+        return $id;
+    });
+    $want=$kind==='action'?['kind'=>$kind,'action'=>$id]:['kind'=>$kind];
+    if ($recognize($text)!==$want || $calls!==1) throw new RuntimeException('unsafe nomination');
+}
+echo count($data['nominationChecks'])." nomination checks passed\n";

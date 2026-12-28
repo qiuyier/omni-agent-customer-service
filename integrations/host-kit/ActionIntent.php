@@ -63,7 +63,7 @@ final class ActionIntent
                 $raw=$complete($messages,$timeoutMs);
                 if (hrtime(true)-$start >= $timeoutMs*1000000 || !is_string($raw)) return $clarify;
                 $choice=trim($raw," \t\r\n");
-                if ($choice===$entry['id']) return $action;
+                if ($choice===$entry['id']) return preg_match($pattern('veto'),$text)?$clarify:$action;
                 if (in_array($choice,['PASS','QUERY','CONSULT'],true)) return ['kind'=>strtolower($choice)];
             } catch (\Throwable $ignored) {}
             return $clarify;

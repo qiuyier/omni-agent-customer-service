@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 
 const rules=JSON.parse(readFileSync(new URL('./action-intent.json',import.meta.url),'utf8'));
-const patterns=Object.fromEntries(['stop','query','consult','request','ending'].map(k=>[k,new RegExp(rules[k],'u')]));
+const patterns=Object.fromEntries(['stop','query','consult','request','ending','veto'].map(k=>[k,new RegExp(rules[k],'u')]));
 const qualifiers=new RegExp(rules.qualifier,'gu');
 const compact=text=>text.replace(/\s+/gu,'').replace(qualifiers,'');
 const clarify=()=>({kind:'clarify'});
@@ -51,7 +51,8 @@ export function createActionRecognizer(registry,{aliases={},complete=null,timeou
       const raw=await Promise.race([complete(messages,{signal:controller.signal,timeoutMs}),deadline]);
       if(controller.signal.aborted||performance.now()-start>=timeoutMs||typeof raw!=='string')return clarify();
       const choice=raw.replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu,'');
-      if(choice===id)return {kind:'action',action:id};
+      // A model nomination must not override local evidence against acting.
+      if(choice===id)return patterns.veto.test(text)?clarify():{kind:'action',action:id};
       if(['PASS','CONSULT','QUERY'].includes(choice))return {kind:choice.toLowerCase()};
       return clarify();
     }catch{return clarify();}

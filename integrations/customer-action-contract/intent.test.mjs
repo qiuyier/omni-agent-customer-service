@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {createActionRecognizer} from '../host-kit/action-intent.mjs';
 import {registerActions} from '../host-kit/customer-action.mjs';
 
-const {definitions,aliases,cases}=JSON.parse(readFileSync(new URL('./intent-cases.json',import.meta.url)));
+const {definitions,aliases,cases,nominationChecks}=JSON.parse(readFileSync(new URL('./intent-cases.json',import.meta.url)));
 const registry=registerActions(definitions);
 
 test('local routing, explicit action candidates and strict fallback',async()=>{
@@ -47,4 +47,13 @@ test('no implicit model, ambiguous aliases and failures never authorize a choice
 
 test('PHP runs the same action intent cases',()=>{
   execFileSync('php',[fileURLToPath(new URL('./intent-test.php',import.meta.url))],{timeout:5000});
+});
+
+test('model nomination cannot override negative, uncertain or status wording',async()=>{
+  for(const [text,id,kind] of nominationChecks){
+    let calls=0;
+    const recognize=createActionRecognizer(registry,{aliases,complete:()=>{calls++;return id;}});
+    assert.deepEqual(await recognize(text),kind==='action'?{kind,action:id}:{kind},text);
+    assert.equal(calls,1,text);
+  }
 });

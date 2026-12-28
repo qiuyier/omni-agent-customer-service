@@ -74,5 +74,16 @@
     ["请帮我取 消 这 笔 订 单", "order.cancel"],
     ["帮我取消订单 不 要 办 了", "clarify"],
     ["帮我取消他的订单", "clarify"]
+  ],
+  "nominationChecks": [
+    ["我想打听下取消订单得扣几块钱", "order.cancel", "clarify"],
+    ["帮我瞅瞅昨天那笔取消订单的申请批了没呀", "order.cancel", "clarify"],
+    ["我想预订场地这事儿还没拿定主意", "room.reserve", "clarify"],
+    ["帮我弄下预约维修那件事", "repair.book", "clarify"],
+    ["麻烦把取消订单的事先搁着", "order.cancel", "clarify"],
+    ["帮我确认预约维修原来排在周五下午对不对", "repair.book", "clarify"],
+    ["我想预约维修周二上午噢说错了先停一下", "repair.book", "clarify"],
+    ["帮我把明早的预订场地申请提交一下", "room.reserve", "action"],
+    ["麻烦给我预约维修就定周五下午", "repair.book", "action"]
   ]
 }

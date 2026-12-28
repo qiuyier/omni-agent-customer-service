@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- [操作预检](docs/customer-action-contract.md#55-操作预检与权限校验)支持 Node 与 PHP 宿主只读检查办理权限、目标归属和业务状态。预检通过不会执行操作。
+
+- [办理草稿](docs/customer-action-contract.md#54-多轮参数收集)支持按必填项追问、一次补充多项、中途修改和取消；Node 与 PHP 均只收集参数，不执行业务。
+
 - [业务操作意图识别](docs/customer-action-contract.md)支持区分咨询、状态查询和办理请求，Node 与 PHP 共用中文规则，模型兜底可选，不执行业务操作。
 
 - [业务操作协议](docs/customer-action-contract.md)支持参数声明、必填项检查和五种宿主结果校验，仍不执行业务操作。

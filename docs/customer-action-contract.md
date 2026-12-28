@@ -1,4 +1,4 @@
-# 客户业务操作注册（5.1–5.3）
+# 客户业务操作注册（5.1–5.5）
 
 接入方在自己的服务端声明可以提供哪些业务操作。每个宿主独立组装目录，不依赖 CRMEB、数据库或模型。与[只读查询](customer-read-contract.md)分开：查维修进度是查询，预约维修是操作。即使操作已启用，也不表示某位客户有权限办理。
 
@@ -124,7 +124,120 @@ $decision=$recognize('帮我预约修理');
 - 默认时限 5000 ms（Node timeoutMs，PHP 第四个参数；1–10000）。只接受单个候选 ID、CONSULT、QUERY、PASS 或 CLARIFY。失败、越界 ID、多值或超时返回 clarify，不重试；PHP 同步回调还需自行设置网络时限。
 - 识别结果不含操作参数、执行回执或确认状态，不进行历史承接。不能将 action 当作执行指令，也不能将客户说“确认”视为有效授权。
 
+## 5.3 办理意图定点复测：通过
+
+调整共享分类提示：区分客户指定未来时段、递交新申请与询问已有安排。保留原有请求前缀和唯一候选限制，不因出现日期直接提名。Node 与 PHP 在模型返回候选 ID 时，额外检查询问、撤回、改口和犹豫等线索；命中则返回 clarify。该检查只约束模型提名，不能替代业务预检和确认。
+
+复用首轮 10 条本地对照，真实模型组为上轮失败的 3 条原句和 7 条新问法。deepseek-flash 关闭思考，5 秒预算，10 次请求均 HTTP 200，无重试，响应校验 538–1045 ms，合计 1560 tokens。未接入执行或数据库。
+
+| 组别 | 严格正确 | 明确办理命中 | 非办理误提名 |
+| --- | --- | --- | --- |
+| 本地 | 10/10 | 2/2 | 0/8 |
+| 模型原失败题 | 3/3 | 2/2 | 0/1 |
+| 模型新增题 | 7/7 | 2/2 | 0/5 |
+
+同题对比：明早提交场地申请、周五下午预约维修从 0/2 提升至 2/2；“帮我弄下预约维修那件事”由咨询改为澄清。两次真实模型组并非完全同题，旧模型组其余 7 题仅做离线回放。新题也用于设计本地防误判规则，不是盲测。本次模型未误提名，不能据此保证任意新问法的误判风险不变。
+
+额外强制分类器返回候选 ID：7 条非办理被本地拦截，2 条明确办理均保留。Node 与 PHP 7.4 同时通过原 40 条和新增 9 条检查。脚本只记录分类标签类别和最终决策，不回显模型原文。
+
+复现：`node integrations/customer-action-contract/intent-lab.mjs --offline --focused`。省略 `--focused` 为原题集。改为 `--allow-real-ai` 每组最多 10 次付费分类请求。
+
+## 5.3 首轮真实模型验收：部分通过
+
+用[专项脚本](../integrations/customer-action-contract/intent-lab.mjs)固定 20 条与原 40 题不重复的虚构问法及预期，复用既有操作目录、别名和规则。Node 宿主，deepseek-flash 关闭思考，5 秒时限，每题独立。未接入执行、数据库或聊天历史。固定分类预演 20/20 只验证接线；真实轮 **17/20**，脚本按预期返回非零。
+
+| 路径 | 严格符合预期 | 非办理误判为办理 | 明确办理识别正确 |
+| --- | --- | --- | --- |
+| 本地规则 | 10/10 | 0/8 | 2/2 |
+| 模型兜底 | 7/10 | 0/8 | 0/2 |
+| 合计 | 17/20 | 0/16 | 2/4 |
+
+咨询和查询各 3 条均正确（其中各 2 条经过模型）。本批否定、改口均未提名操作。10 次真实请求全部 HTTP 200，无重试，响应校验耗时 527–908 ms，合计 940 tokens。未发生误提名不代表模型能可靠识别办理：本次模型组没有提名任何操作。样本少，不能推断线上误判率。
+
+| 未通过的原句 | 预期 | 识别器最终输出 |
+| --- | --- | --- |
+| 帮我弄下预约维修那件事 | 澄清 | 咨询 |
+| 帮我把明早的预订场地申请提交一下 | room.reserve | 澄清 |
+| 麻烦给我预约维修就定周五下午 | repair.book | 查询 |
+
+两条明确办理都带时间修饰。此次未保留模型原文，无法仅凭最终澄清区分模型主动澄清与非法输出回退，不能认定时间表达是根因。建议保留这三题作回归，再用新问法交叉验证，同时监控误提名及漏识别。
+
+复现：`node integrations/customer-action-contract/intent-lab.mjs --offline`。显式改用 `--allow-real-ai` 才读取本地配置，最多发送 10 次虚构分类请求，可能产生费用。
+
+## 5.4 多轮参数收集
+
+宿主在 5.3 返回明确的 action 后创建一份服务端草稿。以下使用 5.2 的场地定义和注册表。binding 必须是宿主从已核验身份派生的非空、不透明绑定值，区分宿主、客户、登录会话和咨询轮次；不要使用浏览器传入的 ID 或原始凭据。
+
+~~~js
+import {createActionDraft} from './integrations/host-kit/action-draft.mjs';
+
+const draft=createActionDraft(registry,'room.reserve',binding,{
+  labels:{room:'场地',slot:'时段',guests:'人数',projector:'投影'},
+  initial:{room:'R-101'}
+});
+draft.view(binding);                            // 请提供时段。
+draft.reply(binding,'人数：3，投影：不需要');   // 仍缺 slot；保留 guests=3、projector=false
+draft.reply(binding,'pm');                      // ready，尚未执行
+draft.reply(binding,'人数改成4');               // 更新现有草稿
+draft.reply(binding,'取消办理');                // cancelled，丢弃草稿
+~~~
+
+~~~php
+require_once 'integrations/host-kit/ActionDraft.php';
+$draft=new \OmniChat\ActionDraft($registry,'room.reserve',$binding,[
+    'labels'=>['room'=>'场地','slot'=>'时段','guests'=>'人数','projector'=>'投影'],
+    'initial'=>['room'=>'R-101']
+]);
+$first=$draft->view($binding);
+$next=$draft->reply($binding,'时段：pm，人数：3');
+~~~
+
+- 5.2 的 prepare 校验初始值和每次更新。草稿返回 action、params、missing、status，并增加 next 和 prompt，按声明顺序询问第一项缺失的必填字段。labels 是可选的显示名称，也可作输入字段名，不得与其他名称或字段键冲突。
+- 单独的值填写当前追问项；字段名加冒号、等号或“是”可以指定字段，逗号或分号分隔多项。“设备改成冰箱”指定修改目标；“改成冰箱”只指向上次单独填写的字段。重复字段、无效值或无法定位目标时返回 clarify，整句不写入。支持十进制整数，布尔值支持“是/否”“需要/不需要”“要/不要”和 true/false；枚举必须匹配选项。自由文本如“明天下午”保持原文，不解析日期、不核实可用性。
+- “取消”“取消办理”“算了”“不办了”等独立表达只终止收集；不调用取消订单等业务接口。ready 后仍可指定字段修改或取消；“确认”不执行操作。取消后、绑定错误或连续 5 分钟未成功更新时只返回 inactive。查看、无效输入不续期。
+- 草稿只存在实例中，不会自动接管聊天。由宿主在可信服务端保存、按咨询串行调用、及时销毁，不能用客户端历史恢复。只传入已路由到当前收集流程的回复，尤其是自由文本可能接收无关短句；换业务、转人工、登出、权限变化或重新装配注册表时主动丢弃实例。不要把内部 params 和绑定信息原样写入日志。此步骤不进行权限预检、业务确认、模型调用或写操作。
+
+## 5.5 操作预检与权限校验
+
+收集完成后，由宿主显式调用预检。以下以维修改期为例，草稿已注册必填字符串 ticket：
+
+~~~js
+const {status} = await draft.preflight(resolveSession, {
+  action: 'repair.reschedule', target: 'ticket', allowedStates: ['scheduled'],
+  authorize: canReschedule, lookup: readOwnTicket
+});
+~~~
+
+~~~php
+$result = $draft->preflight($resolveSession, [
+    'action'=>'repair.reschedule', 'target'=>'ticket', 'allowedStates'=>['scheduled'],
+    'authorize'=>$canReschedule, 'lookup'=>$readOwnTicket
+]);
+~~~
+
+1. resolveSession(options) 每次从可信登录态读取 {customerID, binding}，登出返回 null。客户标识为非空字符串，binding 必须绑定租户、客户、登录代次和咨询会话，不能取自聊天、客户端参数或模型。授权后、查记录后均复核身份和草稿。
+2. authorize(input, options) 按宿主权限判断，只有布尔 true 才查记录。input 为 {action, customerID, reference, params}，reference 取自 target 指定的必填 string 或 enum 字段。策略须与草稿操作匹配，状态白名单不可为空，配置无效抛异常。
+3. lookup(input, options) 按可信租户、客户和编号共同限定查询，返回记录实际的 {customerID, reference, state}（均为字符串）或 null。不得把请求字段直接当成记录归属。宿主应使用只读连接，回调本身由宿主负责，不受 SDK 沙箱限制。
+
+预检只返回 status，不回传记录或异常详情：
+
+| status | 处理 |
+| --- | --- |
+| missing_parameters | 继续收集，不授权、不查记录 |
+| inactive | 草稿过期、取消、预检中修改或身份不匹配，丢弃本次结果 |
+| forbidden | 无办理权限，不查记录 |
+| not_visible | 不存在、不属于本人或编号不匹配，统一提示“未找到可办理的记录” |
+| blocked | 当前状态不在允许列表，包括未知状态 |
+| unavailable | 超时、回调异常或返回格式无效，停止办理 |
+| eligible | 当前符合条件，可进入后续确认；不代表已办理或已获得执行凭证 |
+
+第三个参数为总预算（默认 2000 毫秒，范围 1–10000）。Node 的 options 为 {signal, timeoutMs}，PHP 用关联数组表示输入和结果，options 直接传剩余毫秒数。宿主需配置下游超时并响应取消，尤其 PHP 同步调用不能强制中断，超时返回的结果会被丢弃。预检不续期、不缓存、不写业务数据。将来执行时仍须在业务侧原子复核权限、归属和最新状态。
+
 ## 离线验收
+
+[预检共享用例](../integrations/customer-action-contract/preflight.json)用虚构订单和维修记录验证两端的状态及授权、读取次数；[测试入口](../integrations/customer-action-contract/preflight.test.mjs)还检查迟到的授权结果和重复预检。
+
+[多轮收集用例](../integrations/customer-action-contract/draft.test.mjs)覆盖维修和场地两个宿主场景，共 23 个共享步骤，另测会话绑定、过期与快照隔离。
 
 [40 条意图样本](../integrations/customer-action-contract/intent-cases.json)在两端共用，模型部分采用固定返回值，不代表真实模型准确率。
 

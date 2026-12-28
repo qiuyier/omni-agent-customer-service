@@ -1,0 +1,51 @@
+{
+  "definitions": [
+    {
+      "id": "order.cancel",
+      "title": "取消订单",
+      "description": "虚构预检样例",
+      "enabled": true,
+      "parameters": [
+        {
+          "name": "ticket",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "id": "repair.reschedule",
+      "title": "维修改期",
+      "description": "虚构预检样例",
+      "enabled": true,
+      "parameters": [
+        {
+          "name": "ticket",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    ["ok", "eligible", 1, 1],
+    ["repair", "eligible", 1, 1],
+    ["missing", "missing_parameters", 0, 0],
+    ["foreign-session", "inactive", 0, 0],
+    ["logout", "inactive", 0, 0],
+    ["expired", "inactive", 0, 0],
+    ["denied", "forbidden", 1, 0],
+    ["invalid-permission", "unavailable", 1, 0],
+    ["auth-error", "unavailable", 1, 0],
+    ["revoked", "inactive", 1, 0],
+    ["absent", "not_visible", 1, 1],
+    ["foreign-owner", "not_visible", 1, 1],
+    ["wrong-ticket", "not_visible", 1, 1],
+    ["closed", "blocked", 1, 1],
+    ["unknown-state", "blocked", 1, 1],
+    ["invalid-row", "unavailable", 1, 1],
+    ["db-error", "unavailable", 1, 1],
+    ["switch", "inactive", 1, 1],
+    ["changed", "inactive", 1, 1],
+    ["cancelled", "inactive", 1, 1],
+    ["timeout", "unavailable", 1, 1]
+  ]
+}
