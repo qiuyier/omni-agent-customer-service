@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- [第五阶段联合验收](docs/customer-action-contract.md#510-全链路联合验收)新增 13 组 Node/PHP 模拟办理对话，覆盖跨进程恢复、改口、权限变化和进度查询；修正“再帮我查一下”被当作重复办理的问题。
+
 - [办理结果反馈与进度查询](docs/customer-action-contract.md#59-办理结果反馈与进度查询)支持按本人会话、办理项目或业务编号只读查询模拟记录，区分成功、失败、处理中和结果待核实。
 
 - [模拟操作持久化与恢复](docs/customer-action-contract.md#58-操作记录持久化与故障恢复)可选独立 SQLite 测试库，支持 Node/PHP 跨进程按确认卡恢复和去重。仅用于虚构数据，不接入真实业务写操作。
